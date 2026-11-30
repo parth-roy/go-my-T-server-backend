@@ -18,6 +18,7 @@ import { registerEventListeners } from '@shared/eventbus/listeners';
 import { startAllWorkers } from './workers';
 import { startCleanupJobs } from '@shared/jobs/cleanup.job';
 import { startEngagementJobs } from '@shared/jobs/engagement.job';
+import { startDriverDocReminderJob } from '@shared/jobs/driver_doc_reminder.job';
 import { startDispatchSlaWorker } from '@shared/jobs/dispatch_sla.worker';
 import { setSocketInstance } from '@shared/socket/socket.instance';
 
@@ -71,8 +72,9 @@ async function bootstrap() {
   // 5.6. Start maintenance cleanup jobs (location history TTL, expired tokens)
   startCleanupJobs();
 
-  // 5.7. Start scheduled engagement push notifications
+  // 5.7. Start scheduled engagement & driver onboarding doc reminder push notifications
   startEngagementJobs();
+  startDriverDocReminderJob();
   startMarketplaceJobs();
   startDispatchSlaWorker();
 

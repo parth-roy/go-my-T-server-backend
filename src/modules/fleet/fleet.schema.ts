@@ -139,6 +139,7 @@ export const updateProfileInfoSchema = z.object({
   profileImageUrl: z.string().url().trim().optional().or(z.literal('')),
   whatsappUpdates: z.boolean().optional(),
   referralCode: z.string().trim().optional(),
+  deferProfileComplete: z.boolean().optional(),
 });
 
 export type UpdateProfileInfoInput = z.infer<typeof updateProfileInfoSchema>;

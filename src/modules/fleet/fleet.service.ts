@@ -871,6 +871,43 @@ async function _getOrCreateDriver(userId: string) {
   return driver;
 }
 
+export type MandatoryDocKey = 'DL' | 'RC' | 'AADHAAR';
+
+export const MANDATORY_DOC_LABELS: Record<MandatoryDocKey, string> = {
+  DL: 'Driving License',
+  RC: 'Vehicle RC',
+  AADHAAR: 'Aadhaar Card',
+};
+
+/**
+ * Returns the ordered list of mandatory onboarding documents missing (or rejected) for a driver.
+ */
+export function getMissingMandatoryDocs(
+  documents: Array<{ type: string; status?: string | null }>
+): MandatoryDocKey[] {
+  const activeTypes = documents
+    .filter((d) => (d.status ?? '').toUpperCase() !== 'REJECTED')
+    .map((d) => d.type.toUpperCase());
+
+  const missing: MandatoryDocKey[] = [];
+  if (!activeTypes.some((t) => t.includes('DL') || t.includes('LICENSE'))) {
+    missing.push('DL');
+  }
+  if (!activeTypes.some((t) => t.includes('RC'))) {
+    missing.push('RC');
+  }
+  if (!activeTypes.some((t) => t.includes('AADHAAR') || t.includes('AADHAR'))) {
+    missing.push('AADHAAR');
+  }
+  return missing;
+}
+
+function _hasMandatoryOnboardingDocs(
+  documents: Array<{ type: string; status?: string | null }>
+): boolean {
+  return getMissingMandatoryDocs(documents).length === 0;
+}
+
 /**
  * Uploads or updates onboarding documents for the authenticated driver.
  * Supports single document or array of documents.
@@ -1023,6 +1060,13 @@ export async function uploadOnboardingDocuments(
     },
   });
 
+  if (updatedDriver && _hasMandatoryOnboardingDocs(updatedDriver.documents)) {
+    await prisma.user.update({
+      where: { id: userId },
+      data: { profileComplete: true },
+    });
+  }
+
   return {
     documents: updatedDriver?.documents ?? savedDocuments,
     driver: updatedDriver ? _formatDriverProfile(updatedDriver) : null,
@@ -1090,7 +1134,9 @@ export async function updateProfileInfo(
   const userUpdateData: any = {};
   if (input.name !== undefined) {
     userUpdateData.name = input.name;
-    userUpdateData.profileComplete = true;
+    if (!input.deferProfileComplete) {
+      userUpdateData.profileComplete = true;
+    }
   }
   if (input.email !== undefined && input.email.trim()) {
     userUpdateData.email = input.email.trim();

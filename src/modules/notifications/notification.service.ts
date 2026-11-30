@@ -12,7 +12,7 @@ export const notificationService = {
   /**
    * Send push notification to a single device
    */
-  sendToDevice: async (fcmToken: string, payload: NotificationPayload): Promise<{ success: boolean; messageId?: string; error?: string }> => {
+  sendToDevice: async (fcmToken: string, payload: NotificationPayload): Promise<{ success: boolean; messageId?: string; error?: string; errorCode?: string }> => {
     try {
       const messaging = getMessaging();
       const isBooking = payload.data?.type === 'NEW_BOOKING' || payload.data?.type === 'BOOKING_DISPATCH';
@@ -42,7 +42,7 @@ export const notificationService = {
       return { success: true, messageId: result };
     } catch (error: any) {
       logger.error(`Error sending notification to device:`, error.message);
-      return { success: false, error: error.message };
+      return { success: false, error: error.message, errorCode: error.code };
     }
   },
 

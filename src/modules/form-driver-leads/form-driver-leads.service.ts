@@ -1,5 +1,4 @@
 import {
-  PrismaClient,
   VehicleType,
   PlatformSource,
   PaymentType,
@@ -8,14 +7,13 @@ import {
   UserRole,
   LeadStatus,
 } from '@prisma/client';
+import { prisma } from '@shared/db/prisma';
 import { s3Service, UploadFolder } from '../upload/upload.service';
 import { logger } from '@shared/logger';
 import { google } from 'googleapis';
 import { razorpay } from '@modules/payment/razorpay.client';
 import crypto from 'crypto';
 import { AppError } from '@shared/errors/AppError';
-
-const prisma = new PrismaClient();
 
 /**
  * Safely normalizes input values that could be strings or arrays of strings (e.g. if a multipart field is appended multiple times).
@@ -93,6 +91,26 @@ export class FormDriverLeadService {
       }
     }
 
+    const preCleanPhone = phone.replace(/\D/g, '').slice(-10);
+    if (name.trim().length < 2) {
+      throw AppError.badRequest('Full name is required.', 'INVALID_NAME');
+    }
+    if (!/^[6-9]\d{9}$/.test(preCleanPhone)) {
+      throw AppError.badRequest('A valid 10-digit Indian mobile number is required.', 'INVALID_PHONE');
+    }
+    if (!vehicleType || !Object.values(VehicleType).includes(vehicleType)) {
+      throw AppError.badRequest('Please select a valid vehicle type.', 'INVALID_VEHICLE_TYPE');
+    }
+    if (vehicleNumber.trim().length < 4) {
+      throw AppError.badRequest('Vehicle registration number is required.', 'VEHICLE_NUMBER_REQUIRED');
+    }
+    if (aadharNumber.trim().length < 10) {
+      throw AppError.badRequest('A valid 12-digit Aadhar number is required.', 'AADHAR_NUMBER_REQUIRED');
+    }
+    if (dlNumber.trim().length < 5) {
+      throw AppError.badRequest('Driving License number is required.', 'DL_NUMBER_REQUIRED');
+    }
+
     // Upload files to S3 sequentially (or in parallel)
     const uploadedUrls: Record<string, string> = {};
 
@@ -132,6 +150,16 @@ export class FormDriverLeadService {
           orderBy: { createdAt: 'desc' },
         })
       : null;
+
+    if (!(uploadedUrls['aadharFrontUrl'] || existingLead?.aadharFrontUrl)) {
+      throw AppError.badRequest('Aadhar Card (Front) document upload is required.', 'AADHAR_DOC_REQUIRED');
+    }
+    if (!(uploadedUrls['dlFrontUrl'] || existingLead?.dlFrontUrl)) {
+      throw AppError.badRequest('Driving License (Front) document upload is required.', 'DL_DOC_REQUIRED');
+    }
+    if (!(uploadedUrls['rcBookUrl'] || existingLead?.rcBookUrl)) {
+      throw AppError.badRequest('Vehicle RC Book document upload is required.', 'RC_DOC_REQUIRED');
+    }
 
     let lead;
     if (existingLead) {
