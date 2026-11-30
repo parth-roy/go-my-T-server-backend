@@ -1404,6 +1404,106 @@ function mapLeadToDriverItem(lead: any, existingPhoneSet?: Set<string>) {
 // Cutoff timestamp: Only website onboarding leads created from Nov 5, 2026 onwards are considered new upcoming data.
 const ONBOARDING_LEADS_CUTOFF = new Date('2026-11-05T00:00:00.000Z');
 
+async function getExistingDriverPhoneContext() {
+  const existingDrivers = await prisma.driver.findMany({
+    select: { user: { select: { phone: true } } },
+  });
+  const existingDriverPhoneSet = new Set(
+    existingDrivers
+      .map((d) => (d.user?.phone ? d.user.phone.replace(/\D/g, '').slice(-10) : ''))
+      .filter((p) => p.length === 10)
+  );
+  const excludedPhoneVariants = Array.from(existingDriverPhoneSet).flatMap((p) => [
+    p,
+    `+91${p}`,
+    `91${p}`,
+    `0${p}`,
+  ]);
+  return { existingDriverPhoneSet, excludedPhoneVariants };
+}
+
+async function getPendingWebsiteLeads(
+  existingDriverPhoneSet: Set<string>,
+  excludedPhoneVariants: string[],
+  search?: string,
+  sortBy?: string
+) {
+  const leadWhere: any = {
+    status: { in: [LeadStatus.PENDING, LeadStatus.SUITABLE, LeadStatus.CONTACTED] },
+    createdAt: { gte: ONBOARDING_LEADS_CUTOFF },
+    ...(excludedPhoneVariants.length > 0 ? { phone: { notIn: excludedPhoneVariants } } : {}),
+    AND: [
+      {
+        OR: [
+          { AND: [{ profilePhotoUrl: { not: null } }, { profilePhotoUrl: { not: '' } }] },
+          { AND: [{ aadharFrontUrl: { not: null } }, { aadharFrontUrl: { not: '' } }] },
+          { AND: [{ aadharBackUrl: { not: null } }, { aadharBackUrl: { not: '' } }] },
+          { AND: [{ dlFrontUrl: { not: null } }, { dlFrontUrl: { not: '' } }] },
+          { AND: [{ dlBackUrl: { not: null } }, { dlBackUrl: { not: '' } }] },
+          { AND: [{ rcBookUrl: { not: null } }, { rcBookUrl: { not: '' } }] },
+          { AND: [{ insuranceUrl: { not: null } }, { insuranceUrl: { not: '' } }] },
+        ],
+      },
+    ],
+  };
+
+  if (search && search.trim()) {
+    const term = search.trim();
+    const cleanDigits = term.replace(/\D/g, '');
+    const searchOr: any[] = [
+      { name: { contains: term, mode: 'insensitive' } },
+      { phone: { contains: term } },
+      { dlNumber: { contains: term, mode: 'insensitive' } },
+      { vehicleNumber: { contains: term, mode: 'insensitive' } },
+    ];
+    if (cleanDigits.length >= 4) {
+      searchOr.push({ phone: { contains: cleanDigits } });
+    }
+    leadWhere.AND.push({ OR: searchOr });
+  }
+
+  const leads = await prisma.formDriverLead.findMany({
+    where: leadWhere,
+    orderBy: { createdAt: sortBy === 'createdAt_asc' ? 'asc' : 'desc' },
+  });
+
+  return leads
+    .map((lead) => mapLeadToDriverItem(lead, existingDriverPhoneSet))
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+}
+
+const DRIVER_LIST_INCLUDE = {
+  user: { select: { id: true, name: true, phone: true, email: true, isActive: true } },
+  vehicle: { select: { id: true, registrationNo: true, type: true, rcVerifStatus: true, make: true, model: true } },
+  subscription: { select: { plan: true, endDate: true, isActive: true } },
+  documents: { select: { id: true, type: true, status: true, fileUrl: true, rejectedReason: true, createdAt: true, verifiedAt: true } },
+  fleetMemberships: {
+    where: { isActive: true },
+    include: {
+      fleetOwner: {
+        select: { id: true, companyName: true, user: { select: { name: true, phone: true } } },
+      },
+    },
+    take: 1,
+  },
+};
+
+async function formatDriverListItem(d: any) {
+  let complianceScore = 0;
+  if (d.dlVerifStatus === 'VERIFIED') complianceScore += 30;
+  if (d.isDocVerified) complianceScore += 40;
+  if (d.user?.isActive) complianceScore += 10;
+  if (d.vehicle?.rcVerifStatus === 'VERIFIED') complianceScore += 20;
+  const resolvedDocs = await s3Service.resolveDocumentsUrls(d.documents);
+  return {
+    ...d,
+    source: 'APP' as const,
+    complianceScore,
+    documents: resolvedDocs,
+    fleetOwner: d.fleetMemberships?.[0]?.fleetOwner || null,
+  };
+}
+
 export async function getDrivers(q: DriversQuery) {
   const where: any = {};
   if (q.status && q.status !== 'all') where.status = q.status;
@@ -1454,52 +1554,103 @@ export async function getDrivers(q: DriversQuery) {
   else if (q.sortBy === 'trips_desc') orderBy = { totalTrips: 'desc' };
   else if (q.sortBy === 'name_asc') orderBy = { user: { name: 'asc' } };
 
+  const skip = (q.page - 1) * q.limit;
+  const limit = q.limit;
+
+  // Verification Queue path: includes both App Signups (prisma.driver) and Website Onboarding leads with documents
+  if (q.includeLeads) {
+    const src = (q.source || 'ALL').toUpperCase();
+    const wantApp = src === 'ALL' || src === 'APP' || src === 'ONBOARDED';
+    const wantLeads = (src === 'ALL' || src === 'WEBSITE' || src === 'LEADS') && q.isDocVerified !== true;
+
+    if (wantApp && !wantLeads) {
+      const [total, driversData] = await Promise.all([
+        prisma.driver.count({ where }),
+        prisma.driver.findMany({ where, skip, take: limit, orderBy, include: DRIVER_LIST_INCLUDE }),
+      ]);
+      const data = await Promise.all(driversData.map(formatDriverListItem));
+      return { total, page: q.page, limit: q.limit, data };
+    }
+
+    const { existingDriverPhoneSet, excludedPhoneVariants } = await getExistingDriverPhoneContext();
+    const leadItems = wantLeads
+      ? await getPendingWebsiteLeads(existingDriverPhoneSet, excludedPhoneVariants, q.search, q.sortBy)
+      : [];
+
+    if (wantLeads && !wantApp) {
+      const pageLeads = leadItems.slice(skip, skip + limit);
+      const data = await Promise.all(
+        pageLeads.map(async (item) => ({
+          ...item,
+          documents: await s3Service.resolveDocumentsUrls(item.documents),
+        }))
+      );
+      return { total: leadItems.length, page: q.page, limit: q.limit, data };
+    }
+
+    // Combined queue (All Pending): merge lightweight driver index + leads, sort by createdAt, paginate, then hydrate page
+    const driverRefs = wantApp
+      ? await prisma.driver.findMany({ where, select: { id: true, createdAt: true }, orderBy })
+      : [];
+
+    type QueueEntry =
+      | { kind: 'driver'; id: string; createdAt: Date }
+      | { kind: 'lead'; item: NonNullable<ReturnType<typeof mapLeadToDriverItem>>; createdAt: Date };
+
+    const merged: QueueEntry[] = [
+      ...driverRefs.map((d) => ({ kind: 'driver' as const, id: d.id, createdAt: d.createdAt })),
+      ...leadItems.map((item) => ({ kind: 'lead' as const, item, createdAt: new Date(item.createdAt) })),
+    ];
+
+    merged.sort((a, b) =>
+      q.sortBy === 'createdAt_asc'
+        ? a.createdAt.getTime() - b.createdAt.getTime()
+        : b.createdAt.getTime() - a.createdAt.getTime()
+    );
+
+    const pageEntries = merged.slice(skip, skip + limit);
+    const driverIdsOnPage = pageEntries
+      .filter((e): e is Extract<QueueEntry, { kind: 'driver' }> => e.kind === 'driver')
+      .map((e) => e.id);
+
+    const hydratedDrivers =
+      driverIdsOnPage.length > 0
+        ? await prisma.driver.findMany({
+            where: { id: { in: driverIdsOnPage } },
+            include: DRIVER_LIST_INCLUDE,
+          })
+        : [];
+    const driverMap = new Map(hydratedDrivers.map((d) => [d.id, d]));
+
+    const data = await Promise.all(
+      pageEntries.map(async (entry) => {
+        if (entry.kind === 'lead') {
+          return {
+            ...entry.item,
+            documents: await s3Service.resolveDocumentsUrls(entry.item.documents),
+          };
+        }
+        return formatDriverListItem(driverMap.get(entry.id));
+      })
+    );
+
+    return { total: merged.length, page: q.page, limit: q.limit, data };
+  }
+
   // STRICT REQUIREMENT:
   // /drivers directory is strictly and exclusively for onboarded drivers in the system (prisma.driver).
   // Raw unconverted website onboarding leads belong in their dedicated queue (/verification and /platform/form-driver-leads), NEVER mixed here.
   const total = await prisma.driver.count({ where });
-  const skip = (q.page - 1) * q.limit;
-  const limit = q.limit;
 
   const driversData = await prisma.driver.findMany({
     where,
     skip,
     take: limit,
     orderBy,
-    include: {
-      user: { select: { id: true, name: true, phone: true, email: true, isActive: true } },
-      vehicle: { select: { id: true, registrationNo: true, type: true, rcVerifStatus: true, make: true, model: true } },
-      subscription: { select: { plan: true, endDate: true, isActive: true } },
-      documents: { select: { id: true, type: true, status: true, fileUrl: true, rejectedReason: true, createdAt: true, verifiedAt: true } },
-      fleetMemberships: {
-        where: { isActive: true },
-        include: {
-          fleetOwner: {
-            select: { id: true, companyName: true, user: { select: { name: true, phone: true } } },
-          },
-        },
-        take: 1,
-      },
-    },
+    include: DRIVER_LIST_INCLUDE,
   });
 
-  const processedDrivers = await Promise.all(
-    driversData.map(async (d: any) => {
-      let complianceScore = 0;
-      if (d.dlVerifStatus === 'VERIFIED') complianceScore += 30;
-      if (d.isDocVerified) complianceScore += 40;
-      if (d.user?.isActive) complianceScore += 10;
-      if (d.vehicle?.rcVerifStatus === 'VERIFIED') complianceScore += 20;
-      const resolvedDocs = await s3Service.resolveDocumentsUrls(d.documents);
-      return {
-        ...d,
-        source: 'APP' as const,
-        complianceScore,
-        documents: resolvedDocs,
-        fleetOwner: d.fleetMemberships?.[0]?.fleetOwner || null,
-      };
-    })
-  );
+  const processedDrivers = await Promise.all(driversData.map(formatDriverListItem));
 
   return { total, page: q.page, limit: q.limit, data: processedDrivers };
 }
@@ -2542,50 +2693,18 @@ function mapGigLeadToWorkerItem(lead: any, existingWorkerPhoneSet?: Set<string>)
 }
 
 export async function getPendingDriverDocumentsCount() {
-  const existingDrivers = await prisma.driver.findMany({
-    select: { user: { select: { phone: true } } },
-  });
-  const existingDriverPhoneSet = new Set(
-    existingDrivers
-      .map((d) => (d.user?.phone ? d.user.phone.replace(/\D/g, '').slice(-10) : ''))
-      .filter((p) => p.length === 10)
-  );
+  const { existingDriverPhoneSet, excludedPhoneVariants } = await getExistingDriverPhoneContext();
 
-  const excludedPhoneVariants = Array.from(existingDriverPhoneSet).flatMap((p) => [
-    p,
-    `+91${p}`,
-    `91${p}`,
-    `0${p}`,
-  ]);
-
-  const [driverCount, leadCount] = await Promise.all([
+  const [driverCount, pendingLeads] = await Promise.all([
     prisma.driver.count({
       where: {
         isDocVerified: false,
       },
     }),
-    prisma.formDriverLead.count({
-      where: {
-        status: { in: [LeadStatus.PENDING, LeadStatus.SUITABLE, LeadStatus.CONTACTED] },
-        createdAt: { gte: ONBOARDING_LEADS_CUTOFF },
-        ...(excludedPhoneVariants.length > 0 ? { phone: { notIn: excludedPhoneVariants } } : {}),
-        AND: [
-          {
-            OR: [
-              { AND: [{ profilePhotoUrl: { not: null } }, { profilePhotoUrl: { not: '' } }] },
-              { AND: [{ aadharFrontUrl: { not: null } }, { aadharFrontUrl: { not: '' } }] },
-              { AND: [{ aadharBackUrl: { not: null } }, { aadharBackUrl: { not: '' } }] },
-              { AND: [{ dlFrontUrl: { not: null } }, { dlFrontUrl: { not: '' } }] },
-              { AND: [{ dlBackUrl: { not: null } }, { dlBackUrl: { not: '' } }] },
-              { AND: [{ rcBookUrl: { not: null } }, { rcBookUrl: { not: '' } }] },
-              { AND: [{ insuranceUrl: { not: null } }, { insuranceUrl: { not: '' } }] },
-            ],
-          },
-        ],
-      },
-    }),
+    getPendingWebsiteLeads(existingDriverPhoneSet, excludedPhoneVariants),
   ]);
 
+  const leadCount = pendingLeads.length;
   return { count: driverCount + leadCount, driverCount, leadCount };
 }
 

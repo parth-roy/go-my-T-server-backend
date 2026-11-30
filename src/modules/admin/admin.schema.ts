@@ -58,6 +58,7 @@ export const driversQuerySchema = paginationSchema.extend({
   rcVerifStatus:  z.string().optional(),
   vehicleType:    z.string().optional(),
   source:         z.string().optional(),
+  includeLeads:   z.string().optional().transform(v => v === 'true'),
   accountStatus:  z.string().optional(),
   state:          z.string().optional(),
   tripsFilter:    z.string().optional(),
