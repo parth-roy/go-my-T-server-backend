@@ -3,6 +3,13 @@ import { authenticate, requireRole, optionalAuth } from '@shared/middleware/auth
 import { UserRole } from '@prisma/client';
 import { FormGigLeadController } from './form-gig-leads.controller';
 import { upload } from '../upload/upload.controller';
+import { createRateLimiter } from '@shared/middleware/rateLimiter';
+
+const directPreviewLimiter = createRateLimiter(
+  60 * 1000,
+  30,
+  'Too many technician preview requests. Please try again in a minute.'
+);
 
 export const formGigLeadRouter = Router();
 
@@ -45,8 +52,8 @@ formGigLeadRouter.post(
 // GET /api/v1/form-gig-leads/check-phone?phone= - Check if phone already has submitted registration
 formGigLeadRouter.get('/check-phone', FormGigLeadController.checkPhone);
 
-// GET /api/v1/form-gig-leads/direct-preview?service=&city= - Public preview for Direct Contact
-formGigLeadRouter.get('/direct-preview', FormGigLeadController.getDirectWorkersPreview);
+// GET /api/v1/form-gig-leads/direct-preview?service=&city= - Public preview for Direct Contact (30 req/min/IP)
+formGigLeadRouter.get('/direct-preview', directPreviewLimiter, FormGigLeadController.getDirectWorkersPreview);
 
 // GET /api/v1/form-gig-leads/my-lead - Current authenticated worker's onboarding lead data
 formGigLeadRouter.get('/my-lead', authenticate, FormGigLeadController.getMyLead);

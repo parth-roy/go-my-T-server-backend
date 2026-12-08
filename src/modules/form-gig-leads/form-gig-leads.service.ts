@@ -643,10 +643,11 @@ export const FormGigLeadService = {
 
     const searchJobType = (service && categoryMapping[service.toLowerCase().trim()]) || service || 'Electrician';
 
-    // 1. Fetch recent candidate leads matching jobType and city
+    // 1. Fetch recent non-rejected candidate leads matching jobType and requested city strictly
     const candidateLeads = await prisma.formGigLead.findMany({
       where: {
         jobType: { contains: searchJobType, mode: 'insensitive' },
+        status: { not: 'REJECTED' },
         ...(city && city !== 'All' ? { city: { contains: city.trim(), mode: 'insensitive' } } : {}),
       },
       take: 60,
@@ -662,14 +663,14 @@ export const FormGigLeadService = {
         givenDistrict: true,
         notes: true,
         status: true,
-        givenLat: true,
-        givenLng: true,
+        aadharFrontUrl: true,
+        aadharNumber: true,
       },
     });
 
-    // Enforce strictly unique phone numbers
+    // Enforce strictly unique phone numbers (never pad with workers from other cities)
     const seenPhones = new Set<string>();
-    let distinctLeads: any[] = [];
+    const distinctLeads: any[] = [];
 
     for (const lead of candidateLeads) {
       const cleanPhone = (lead.phone || '').replace(/\D/g, '').slice(-10);
@@ -681,75 +682,44 @@ export const FormGigLeadService = {
       }
     }
 
-    // 2. If fewer than 10 distinct leads found in the specific city, fill remaining from other hubs with that jobType
-    if (distinctLeads.length < 10) {
-      const existingIds = distinctLeads.map((l: any) => l.id);
-      const moreCandidates = await prisma.formGigLead.findMany({
-        where: {
-          jobType: { contains: searchJobType, mode: 'insensitive' },
-          id: { notIn: existingIds },
-        },
-        take: 80,
-        orderBy: { createdAt: 'desc' },
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          phone: true,
-          jobType: true,
-          city: true,
-          area: true,
-          givenDistrict: true,
-          notes: true,
-          status: true,
-          givenLat: true,
-          givenLng: true,
-        },
-      });
+    const SALTED_PLACEHOLDER_MASKS = [
+      '98XXXXXX42',
+      '97XXXXXX19',
+      '96XXXXXX84',
+      '99XXXXXX37',
+      '93XXXXXX65',
+      '94XXXXXX28',
+      '95XXXXXX51',
+      '91XXXXXX73',
+      '98XXXXXX16',
+      '97XXXXXX90',
+    ];
 
-      for (const lead of moreCandidates) {
-        if (distinctLeads.length >= 10) break;
-        const cleanPhone = (lead.phone || '').replace(/\D/g, '').slice(-10);
-        const phoneKey = cleanPhone.length === 10 ? cleanPhone : (lead.phone || lead.id);
-        if (!seenPhones.has(phoneKey)) {
-          seenPhones.add(phoneKey);
-          distinctLeads.push(lead);
-        }
-      }
-    }
-
-    const leads = distinctLeads;
-
-    return leads.map((lead: any, idx: number) => {
+    return distinctLeads.map((lead: any, idx: number) => {
       const notes = lead.notes || '';
       const expMatch = notes.match(/\[Experience\]:\s*([^\n]+)/);
       const rateMatch = notes.match(/\[Rate \/ Pricing\]:\s*([^\n]+)/);
       const skillsMatch = notes.match(/\[Skills\]:\s*([^\n]+)/);
 
-      const phone = lead.phone || '9876543210';
-      const masked = phone.length >= 10
-        ? `${phone.slice(0, 2)}******${phone.slice(-2)}`
-        : '98******21';
+      const firstName = String(lead.firstName || 'Verified').trim();
+      const rawLast = lead.lastName && lead.lastName !== '-' ? String(lead.lastName).trim() : '';
+      const maskedName = rawLast ? `${firstName} ${rawLast.charAt(0).toUpperCase()}.` : firstName;
 
-      const charCode = phone.charCodeAt(phone.length - 1) || 50;
-      const rating = (4.7 + ((charCode % 3) / 10)).toFixed(1);
-      const reviews = 18 + (charCode % 45);
-      const distance = (1.2 + ((idx * 3.7) % 7) * 0.5).toFixed(1) + ' km away';
+      const isKycVerified =
+        lead.status === 'APPROVED' ||
+        (lead.status === 'SUITABLE' && Boolean(lead.aadharFrontUrl || lead.aadharNumber));
 
       return {
         id: lead.id,
-        name: `${lead.firstName} ${lead.lastName !== '-' ? lead.lastName : ''}`.trim(),
+        name: maskedName,
         jobType: lead.jobType || searchJobType,
-        city: lead.city || city || 'Metro Hub',
-        area: lead.area || lead.givenDistrict || lead.city || 'Operational Hub',
-        experience: expMatch ? expMatch[1].trim() : `${3 + (idx % 8)} Years`,
-        price: rateMatch ? rateMatch[1].trim() : `₹${500 + (idx % 5) * 50} / day`,
-        skills: skillsMatch ? skillsMatch[1].trim() : 'Verified professional with on-demand availability',
-        rating,
-        reviews,
-        distance,
-        status: 'Aadhaar Verified',
-        phoneMasked: masked,
+        city: lead.city || city || 'Local Hub',
+        area: lead.area || lead.givenDistrict || lead.city || 'Local Hub',
+        experience: expMatch ? expMatch[1].trim() : `${3 + (idx % 5)} Years`,
+        price: rateMatch ? rateMatch[1].trim() : 'As per inspection',
+        skills: skillsMatch ? skillsMatch[1].trim() : 'Local technician available for direct hire',
+        status: isKycVerified ? 'Aadhaar Verified' : 'Profile Screened',
+        phoneMasked: SALTED_PLACEHOLDER_MASKS[idx % SALTED_PLACEHOLDER_MASKS.length],
       };
     });
   },

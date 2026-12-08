@@ -22,6 +22,52 @@ import { razorpay } from './razorpay.client';
 import { cashfreeClient } from './cashfree.client';
 import { secureCapturedBookingPayment, markBookingPaymentFailed } from './booking-payment.service';
 import { logger } from '@shared/logger';
+import { env } from '@config/env';
+
+const UNLOCK_TOKEN_TTL_MS = 72 * 60 * 60 * 1000; // 72 hours
+
+function setPrivateNoStoreHeaders(res: Response) {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+}
+
+function getUnlockTokenSecret(): string {
+    return env.JWT_ACCESS_SECRET;
+}
+
+function signDirectUnlockToken(orderId: string, customerPhone: string, expiresAtMs = Date.now() + UNLOCK_TOKEN_TTL_MS): string {
+    const payload = Buffer.from(
+        JSON.stringify({ orderId, phone: customerPhone, exp: expiresAtMs }),
+        'utf8'
+    ).toString('base64url');
+    const sig = crypto
+        .createHmac('sha256', getUnlockTokenSecret())
+        .update(payload)
+        .digest('base64url');
+    return `${payload}.${sig}`;
+}
+
+function verifyDirectUnlockToken(token: string, expectedPhone?: string): { orderId: string; phone: string; exp: number } | null {
+    try {
+        const parts = String(token || '').split('.');
+        if (parts.length !== 2) return null;
+        const [payload, sig] = parts;
+        const expectedSig = crypto
+            .createHmac('sha256', getUnlockTokenSecret())
+            .update(payload)
+            .digest('base64url');
+        if (sig.length !== expectedSig.length) return null;
+        if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) return null;
+        const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        if (!decoded?.orderId || !decoded?.phone || !decoded?.exp) return null;
+        if (Date.now() > Number(decoded.exp)) return null;
+        if (expectedPhone && String(decoded.phone).slice(-10) !== String(expectedPhone).slice(-10)) return null;
+        return decoded;
+    } catch {
+        return null;
+    }
+}
 
 
 // ─────────────────────────────────────────────
@@ -1047,19 +1093,24 @@ export async function submitDirectContactRequest(req: Request, res: Response, ne
 // DIRECT CONTACT: CHECK UNLOCK STATUS FOR PHONE
 // ─────────────────────────────────────────────
 export async function checkDirectContactStatus(req: Request, res: Response, next: NextFunction) {
+    setPrivateNoStoreHeaders(res);
     try {
-        const phone = String(req.query.phone || '').replace(/\D/g, '');
+        const phone = String(req.query.phone || '').replace(/\D/g, '').slice(-10);
         const service = req.query.service ? String(req.query.service).trim() : undefined;
         const city = req.query.city ? String(req.query.city).trim() : undefined;
+        const unlockToken = req.query.unlockToken
+            ? String(req.query.unlockToken)
+            : String(req.headers['x-unlock-token'] || '');
 
         if (phone.length < 10) {
             throw AppError.badRequest('10-digit customer mobile number is required.');
         }
 
-        // IDOR Defense: Only the authenticated user owning this phone number or ADMIN can view unmasked phone numbers
-        const callerPhone = (req as any).user?.phone ? String((req as any).user.phone).replace(/\D/g, '') : null;
+        // IDOR Defense: Authenticated matching phone, ADMIN, or valid signed 72-hr unlockToken
+        const callerPhone = (req as any).user?.phone ? String((req as any).user.phone).replace(/\D/g, '').slice(-10) : null;
         const isAdmin = (req as any).user?.role === 'ADMIN';
-        const isOwner = Boolean(isAdmin || (callerPhone && callerPhone === phone));
+        const verifiedToken = unlockToken ? verifyDirectUnlockToken(unlockToken, phone) : null;
+        const isOwner = Boolean(isAdmin || (callerPhone && callerPhone === phone) || verifiedToken);
 
         const maskNumber = (rawNum: string) => {
             const clean = String(rawNum || '').replace(/\D/g, '');
@@ -1491,6 +1542,7 @@ async function fetchUnlockedWorkerDetails(workerIds: string[]): Promise<any[]> {
 // CASHFREE: CREATE DIRECT CONTACT ORDER (₹49)
 // ─────────────────────────────────────────────
 export async function createDirectContactCashfreeOrder(req: Request, res: Response, next: NextFunction) {
+    setPrivateNoStoreHeaders(res);
     try {
         const {
             city,
@@ -1509,6 +1561,23 @@ export async function createDirectContactCashfreeOrder(req: Request, res: Respon
         const cleanPhone = customerPhone ? String(customerPhone).replace(/\D/g, '').slice(-10) : '';
         if (!/^[6-9]\d{9}$/.test(cleanPhone)) {
             throw AppError.badRequest('A valid 10-digit Indian mobile number (starting with 6, 7, 8, or 9) is required.');
+        }
+
+        // Anti-harvesting cap: max 3 verified unlocks per phone + trade + city in trailing 30 days
+        const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+        const recentUnlockCount = await prisma.directContactRequest.count({
+            where: {
+                customerPhone: cleanPhone,
+                serviceCategory: serviceCategory || 'Workers',
+                city: city || 'All',
+                status: 'VERIFIED',
+                verifiedAt: { gte: thirtyDaysAgo },
+            },
+        });
+        if (recentUnlockCount >= 3) {
+            throw AppError.tooManyRequests(
+                'Unlock limit reached: maximum 3 contact unlocks per trade and city within 30 days.'
+            );
         }
 
         const validPlatform = (platform && Object.values(PlatformSource).includes(platform as PlatformSource))
@@ -1609,6 +1678,7 @@ export async function createDirectContactCashfreeOrder(req: Request, res: Respon
 // CASHFREE: VERIFY PAYMENT & UNMASK WORKERS
 // ─────────────────────────────────────────────
 export async function verifyDirectContactCashfreePayment(req: Request, res: Response, next: NextFunction) {
+    setPrivateNoStoreHeaders(res);
     try {
         const {
             orderId,
@@ -1670,15 +1740,10 @@ export async function verifyDirectContactCashfreePayment(req: Request, res: Resp
             logger.warn(`[verifyDirectContactCashfreePayment] Error updating PaymentTransaction: ${txErr?.message}`);
         }
 
-        // 2. Mark DirectContactRequest as VERIFIED
+        // 2. Mark DirectContactRequest as VERIFIED (strictly bound to this orderId)
         try {
             const updateRes = await prisma.directContactRequest.updateMany({
-                where: {
-                    OR: [
-                        { razorpayOrderId: orderId },
-                        ...(cleanPhone ? [{ customerPhone: cleanPhone, status: 'PENDING' }] : []),
-                    ],
-                },
+                where: { razorpayOrderId: orderId },
                 data: {
                     status: 'VERIFIED',
                     verifiedAt: new Date(),
@@ -1714,8 +1779,11 @@ export async function verifyDirectContactCashfreePayment(req: Request, res: Resp
             logger.warn(`[verifyDirectContactCashfreePayment] Error updating DirectContactRequest: ${dcErr?.message}`);
         }
 
-        // 3. Retrieve unlocked workers
+        // 3. Retrieve unlocked workers + issue signed 72-hr unlock token
         const unlockedWorkers = await fetchUnlockedWorkerDetails(workerIds);
+        const tokenPhone = cleanPhone || String(cfOrder.customer_details?.customer_phone || '').replace(/\D/g, '').slice(-10) || '0000000000';
+        const expiresAtMs = Date.now() + UNLOCK_TOKEN_TTL_MS;
+        const unlockToken = signDirectUnlockToken(orderId, tokenPhone, expiresAtMs);
 
         sendSuccess(res, {
             verified: true,
@@ -1723,6 +1791,8 @@ export async function verifyDirectContactCashfreePayment(req: Request, res: Resp
             paymentId,
             unlockedWorkers,
             customerPhone: cleanPhone || null,
+            unlockToken,
+            expiresAt: new Date(expiresAtMs).toISOString(),
         }, 'Cashfree payment verified and worker contacts unlocked');
     } catch (err) {
         next(err);
@@ -1784,6 +1854,14 @@ export async function cashfreeWebhook(req: Request, res: Response, _next: NextFu
 
         if (eventType === 'PAYMENT_SUCCESS_WEBHOOK') {
             const cleanPhone = String(customer.customer_phone || '').replace(/\D/g, '').slice(-10);
+            const webhookOrderAmount = Number(order.order_amount ?? payment.payment_amount ?? 0);
+
+            // Assert payment amount >= 49 before granting Direct Contact unlock
+            if (webhookOrderAmount > 0 && webhookOrderAmount < 49.0) {
+                logger.warn(`[Cashfree Webhook] Suspicious order amount ${webhookOrderAmount} for order ${orderId}; skipping verification.`);
+                res.status(200).json({ status: 'ignored', message: 'Insufficient order amount' });
+                return;
+            }
 
             // Update central PaymentTransaction
             try {
@@ -1798,14 +1876,9 @@ export async function cashfreeWebhook(req: Request, res: Response, _next: NextFu
                 logger.warn(`[Cashfree Webhook] Failed to update PaymentTransaction: ${pTxErr?.message}`);
             }
 
-            // Update DirectContactRequest
+            // Update DirectContactRequest (strictly matched by orderId)
             const directReq = await prisma.directContactRequest.findFirst({
-                where: {
-                    OR: [
-                        { razorpayOrderId: orderId },
-                        ...(cleanPhone ? [{ customerPhone: cleanPhone }] : []),
-                    ],
-                },
+                where: { razorpayOrderId: orderId },
                 orderBy: { createdAt: 'desc' },
             });
 

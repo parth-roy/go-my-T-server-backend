@@ -1,22 +1,29 @@
 import { Router } from 'express';
 import { authenticate, optionalAuth, requireRole } from '@shared/middleware/auth.middleware';
+import { createRateLimiter } from '@shared/middleware/rateLimiter';
 import { UserRole } from '@prisma/client';
 import * as PaymentController from './payment.controller';
 
 export const paymentRouter = Router();
+
+const directContactPublicLimiter = createRateLimiter(
+  60 * 1000,
+  20,
+  'Too many direct contact requests. Please wait a minute and try again.'
+);
 
 // Webhook must be public and use express.json or raw body for signature verification
 // Typically handled in main app.ts, but assuming express.json is applied globally
 paymentRouter.post('/webhook', PaymentController.razorpayWebhook);
 paymentRouter.post('/cashfree-webhook', PaymentController.cashfreeWebhook);
 
-// Direct Contact: Rs.49 / Rs.99 Worker Number Unlock (Public flow)
-paymentRouter.post('/create-direct-contact-order', PaymentController.createDirectContactOrder);
-paymentRouter.post('/verify-direct-contact', PaymentController.verifyDirectContactPayment);
-paymentRouter.post('/cashfree-create-order', PaymentController.createDirectContactCashfreeOrder);
-paymentRouter.post('/cashfree-verify', PaymentController.verifyDirectContactCashfreePayment);
-paymentRouter.post('/submit-direct-contact-request', PaymentController.submitDirectContactRequest);
-paymentRouter.get('/check-direct-contact-status', optionalAuth, PaymentController.checkDirectContactStatus);
+// Direct Contact: Rs.49 / Rs.99 Worker Number Unlock (Public flow with rate limits)
+paymentRouter.post('/create-direct-contact-order', directContactPublicLimiter, PaymentController.createDirectContactOrder);
+paymentRouter.post('/verify-direct-contact', directContactPublicLimiter, PaymentController.verifyDirectContactPayment);
+paymentRouter.post('/cashfree-create-order', directContactPublicLimiter, PaymentController.createDirectContactCashfreeOrder);
+paymentRouter.post('/cashfree-verify', directContactPublicLimiter, PaymentController.verifyDirectContactCashfreePayment);
+paymentRouter.post('/submit-direct-contact-request', directContactPublicLimiter, PaymentController.submitDirectContactRequest);
+paymentRouter.get('/check-direct-contact-status', directContactPublicLimiter, optionalAuth, PaymentController.checkDirectContactStatus);
 
 // Admin Direct Contact & Multi-Platform Payment Management (Restricted to authenticated ADMIN)
 paymentRouter.get('/admin/direct-contact-requests', authenticate, requireRole(UserRole.ADMIN), PaymentController.getAdminDirectContactRequests);
