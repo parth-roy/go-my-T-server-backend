@@ -174,5 +174,18 @@ export const formDriverLeadController = {
     } catch (error) {
       next(error);
     }
+  },
+
+  getDirectDriverCounts: async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const city = req.query.city as string;
+      const counts = await formDriverLeadService.getDirectDriverCounts(city);
+      return res.status(200).json({
+        success: true,
+        data: counts,
+      });
+    } catch (error) {
+      next(error);
+    }
   }
 };

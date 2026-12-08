@@ -941,11 +941,25 @@ export class FormDriverLeadService {
   }
 
   /**
-   * Preview 10 real verified commercial driver partners for the Direct Contact unlock marketplace.
-   * Matches vehicle category and city, falling back to nationwide pool of that vehicle class if needed.
+   * Normalize vehicle category query param (supports URL slugs like "14ft-truck").
    */
-  async getDirectDriversPreview(vehicleCategory?: string, city?: string) {
-    const categoryMapping: Record<string, VehicleType[]> = {
+  private normalizeDirectCategory(vehicleCategory?: string): string {
+    const raw = (vehicleCategory || 'tata-ace').toLowerCase().trim();
+    const aliasMap: Record<string, string> = {
+      '14ft-truck': '14ft',
+      '17ft-truck': '17ft',
+      '19ft-truck': '19ft',
+      '20ft-truck': '20ft',
+      '32ft-container': '32ft',
+      'bolero': 'bolero-pickup',
+      'leyland-dost': 'ashok-leyland-dost',
+      'mini-truck': 'tata-ace',
+    };
+    return aliasMap[raw] || raw;
+  }
+
+  private getDirectCategoryMappings(): Record<string, VehicleType[]> {
+    return {
       'tata-ace': [VehicleType.TATA_ACE, VehicleType.MINI_TRUCK],
       'bolero-pickup': [VehicleType.BOLERO_PICKUP, VehicleType.MINI_OPEN_PICKUP],
       'ashok-leyland-dost': [VehicleType.ASHOK_LEYLAND_DOST],
@@ -960,8 +974,54 @@ export class FormDriverLeadService {
       '32ft': [VehicleType.CONTAINER_32FT, VehicleType.TRUCK_32FT_OPEN],
       '40ft-trailer': [VehicleType.TRAILER_40FT_SEMI, VehicleType.TRAILER_40FT_FLATBED],
     };
+  }
 
-    const targetTypes = (vehicleCategory && categoryMapping[vehicleCategory.toLowerCase().trim()]) || [VehicleType.TATA_ACE];
+  async getDirectDriverCounts(city?: string) {
+    const categoryMapping = this.getDirectCategoryMappings();
+    const groupedAll = await prisma.formDriverLead.groupBy({
+      by: ['vehicleType'],
+      _count: { id: true },
+    });
+
+    const countByEnum = new Map<VehicleType, number>();
+    for (const row of groupedAll) {
+      countByEnum.set(row.vehicleType, row._count.id);
+    }
+
+    const byCategory: Record<string, number> = {};
+    for (const [catId, enums] of Object.entries(categoryMapping)) {
+      byCategory[catId] = enums.reduce((sum, vt) => sum + (countByEnum.get(vt) || 0), 0);
+    }
+
+    let cityCounts: Record<string, number> | undefined;
+    if (city && city !== 'All') {
+      const groupedCity = await prisma.formDriverLead.groupBy({
+        by: ['vehicleType'],
+        where: { city: { contains: city.trim(), mode: 'insensitive' } },
+        _count: { id: true },
+      });
+      const cityByEnum = new Map<VehicleType, number>();
+      for (const row of groupedCity) {
+        cityByEnum.set(row.vehicleType, row._count.id);
+      }
+      cityCounts = {};
+      for (const [catId, enums] of Object.entries(categoryMapping)) {
+        cityCounts[catId] = enums.reduce((sum, vt) => sum + (cityByEnum.get(vt) || 0), 0);
+      }
+    }
+
+    return { total: groupedAll.reduce((s, r) => s + r._count.id, 0), byCategory, cityCounts };
+  }
+
+  /**
+   * Preview verified commercial driver partners for the Direct Contact marketplace.
+   * Strictly matches vehicle category and requested city without fabricating distance or mislabeling out-of-city drivers.
+   */
+  async getDirectDriversPreview(vehicleCategory?: string, city?: string) {
+    const normalizedCat = this.normalizeDirectCategory(vehicleCategory);
+    const categoryMapping = this.getDirectCategoryMappings();
+    const targetTypes = categoryMapping[normalizedCat] || [VehicleType.TATA_ACE];
+
     const categoryLabelMap: Record<string, string> = {
       'tata-ace': 'Tata Ace (750 kg)',
       'bolero-pickup': 'Mahindra Bolero Pickup (1.5 Ton)',
@@ -977,7 +1037,7 @@ export class FormDriverLeadService {
       '32ft': '32ft Multi-Axle Container (15-18 Ton)',
       '40ft-trailer': '40ft Semi / Flatbed Trailer (35 Ton)',
     };
-    const displayVehicleName = categoryLabelMap[vehicleCategory?.toLowerCase().trim() || 'tata-ace'] || 'Commercial Freight Carrier';
+    const displayVehicleName = categoryLabelMap[normalizedCat] || 'Commercial Freight Carrier';
 
     const baseRatesMap: Record<string, string> = {
       'tata-ace': '₹600 Base',
@@ -994,9 +1054,9 @@ export class FormDriverLeadService {
       '32ft': '₹5,500 Base',
       '40ft-trailer': '₹8,500 Base',
     };
-    const baseRate = baseRatesMap[vehicleCategory?.toLowerCase().trim() || 'tata-ace'] || '₹800 Base';
+    const baseRate = baseRatesMap[normalizedCat] || '₹800 Base';
 
-    // 1. Fetch candidate driver leads matching vehicleType and city
+    // Strictly fetch candidate driver leads matching vehicleType and city (no unrequested national backfill)
     const candidateLeads = await prisma.formDriverLead.findMany({
       where: {
         vehicleType: { in: targetTypes },
@@ -1020,7 +1080,7 @@ export class FormDriverLeadService {
 
     // Enforce strictly unique phone numbers
     const seenPhones = new Set<string>();
-    let distinctDrivers: any[] = [];
+    const distinctDrivers: any[] = [];
 
     for (const lead of candidateLeads) {
       const cleanPhone = (lead.phone || '').replace(/\D/g, '').slice(-10);
@@ -1032,78 +1092,39 @@ export class FormDriverLeadService {
       }
     }
 
-    // 2. If fewer than 10 distinct leads found in the specific city, fill remaining from other hubs with that vehicle type
-    if (distinctDrivers.length < 10) {
-      const existingIds = distinctDrivers.map((l: any) => l.id);
-      const moreLeads = await prisma.formDriverLead.findMany({
-        where: {
-          vehicleType: { in: targetTypes },
-          id: { notIn: existingIds },
-        },
-        take: 80,
-        orderBy: { createdAt: 'desc' },
-        select: {
-          id: true,
-          name: true,
-          phone: true,
-          vehicleType: true,
-          vehicleNumber: true,
-          city: true,
-          state: true,
-          transportHub: true,
-          givenDistrict: true,
-          status: true,
-        },
-      });
-
-      for (const lead of moreLeads) {
-        if (distinctDrivers.length >= 10) break;
-        const cleanPhone = (lead.phone || '').replace(/\D/g, '').slice(-10);
-        const phoneKey = cleanPhone.length === 10 ? cleanPhone : (lead.phone || lead.id);
-        if (!seenPhones.has(phoneKey)) {
-          seenPhones.add(phoneKey);
-          distinctDrivers.push(lead);
-        }
-      }
-    }
-
-    const leads = distinctDrivers;
-
-    return leads.map((lead: any, idx: number) => {
-      const phone = (lead.phone || '9876543210').replace(/\D/g, '');
+    return distinctDrivers.map((lead: any, idx: number) => {
+      const phone = (lead.phone || '').replace(/\D/g, '');
       const masked = phone.length >= 10
         ? `${phone.slice(-10, -8)}******${phone.slice(-2)}`
-        : '98******21';
-      const raw10 = phone.length >= 10 ? phone.slice(-10) : '9876543210';
+        : '98******00';
 
-      const charCode = (lead.name.charCodeAt(0) || 65) + idx * 7;
-      const rating = (4.7 + ((charCode % 3) / 10)).toFixed(1);
-      const trips = 110 + (charCode % 180);
-      const distance = (1.1 + ((idx * 2.3) % 6) * 0.7).toFixed(1) + ' km away';
+      const nameParts = String(lead.name || 'Verified Driver').trim().split(/\s+/);
+      const maskedName = nameParts.length > 1
+        ? `${nameParts[0]} ${nameParts[nameParts.length - 1][0]}.`
+        : nameParts[0];
 
-      // Mask vehicle number for preview privacy: e.g. "WB-24-****-4122" or "DL 01 **** 88"
-      let maskedVehNum = lead.vehicleNumber;
-      if (maskedVehNum && maskedVehNum.length >= 8) {
-        const parts = maskedVehNum.split(/[- ]+/);
-        if (parts.length >= 3) {
-          maskedVehNum = `${parts[0]}-${parts[1]}-****-${parts[parts.length - 1]}`;
-        } else {
-          maskedVehNum = `${maskedVehNum.slice(0, 4)} **** ${maskedVehNum.slice(-2)}`;
-        }
-      }
+      // Mask vehicle number strictly to State + RTO prefix (e.g. "WB-24-XXXX") before unlock
+      const rawVeh = String(lead.vehicleNumber || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const rtoMatch = rawVeh.match(/^([A-Z]{2})(\d{2})/);
+      const maskedVehNum = rtoMatch
+        ? `${rtoMatch[1]}-${rtoMatch[2]}-XXXX`
+        : 'DL & RC Verified';
+
+      const driverCity = lead.city || city || 'Operational Hub';
+      const driverArea = lead.transportHub || lead.givenDistrict || driverCity;
 
       return {
         id: lead.id,
-        name: lead.name,
+        name: maskedName,
         vehicleType: displayVehicleName,
-        vehicleNumber: maskedVehNum || `${lead.state || 'DL'} 01 **** ${idx + 10}`,
-        city: city || lead.city || 'Operational Hub',
-        area: lead.transportHub || lead.givenDistrict || `${city || lead.city} Transport Stand`,
-        experience: `${4 + (idx % 9)} Years Driving`,
+        vehicleNumber: maskedVehNum,
+        city: driverCity,
+        area: driverArea,
+        experience: lead.yearsOfExperience ? `${lead.yearsOfExperience} Years Driving` : null,
         price: baseRate,
-        rating,
-        trips,
-        distance,
+        rating: null,
+        trips: null,
+        distance: null,
         status: 'Commercial DL & RC Verified',
         phoneMasked: masked,
       };

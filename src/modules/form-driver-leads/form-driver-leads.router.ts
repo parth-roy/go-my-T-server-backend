@@ -45,6 +45,9 @@ formDriverLeadRouter.get('/check-phone', formDriverLeadController.checkPhone);
 // GET /api/v1/form-driver-leads/direct-preview?vehicleType=&city= - Public preview for Direct Contact
 formDriverLeadRouter.get('/direct-preview', formDriverLeadController.getDirectDriversPreview);
 
+// GET /api/v1/form-driver-leads/direct-counts?city= - Live DB driver counts by vehicle category
+formDriverLeadRouter.get('/direct-counts', formDriverLeadController.getDirectDriverCounts);
+
 // Admin routes
 formDriverLeadRouter.use(authenticate, requireRole(UserRole.ADMIN));
 

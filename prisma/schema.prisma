@@ -380,7 +380,7 @@ model User {
   bidAwardsAccepted      BidAward[]       @relation("BidAwardCustomer")
 
   usageType       String? @default("Personal Usage")
-  whatsappOptIn   Boolean @default(true)
+  whatsappOptIn   Boolean @default(false)
   profileComplete Boolean @default(false)
 
   // Enterprise specific relations

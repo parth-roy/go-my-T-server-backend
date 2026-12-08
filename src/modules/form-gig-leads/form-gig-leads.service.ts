@@ -385,7 +385,7 @@ export const FormGigLeadService = {
       aadharNumber: lead?.aadharNumber || '',
       panNumber: lead?.panNumber || '',
       isDocVerified: user?.worker?.isDocVerified || false,
-      whatsappOptIn: parsedNotes.whatsappOptIn ?? user?.whatsappOptIn ?? true,
+      whatsappOptIn: parsedNotes.whatsappOptIn ?? user?.whatsappOptIn ?? false,
       createdAt: lead?.createdAt || user?.createdAt,
     };
   },
@@ -750,7 +750,6 @@ export const FormGigLeadService = {
         distance,
         status: 'Aadhaar Verified',
         phoneMasked: masked,
-        phoneRaw: phone,
       };
     });
   },

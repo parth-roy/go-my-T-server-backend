@@ -224,6 +224,7 @@ export const updateLeadStatus = async (req: Request, res: Response, next: NextFu
             phone: lead.phone,
             name: lead.name,
             role: assignedRole,
+            whatsappOptIn: false,
           }
         });
       }
