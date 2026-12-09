@@ -48,7 +48,17 @@ export const createBookingSchema = z.object({
     insuranceOpted: z.boolean().default(false),
     insuranceProvider: z.string().optional(),
     insuranceAmount: z.number().optional(),
-    paymentMethod: z.nativeEnum(PaymentMethod).optional(),
+    paymentMethod: z.preprocess(
+        (val) => {
+            if (val === undefined || val === null || val === '') return undefined;
+            const upper = String(val).trim().toUpperCase();
+            // Existing Customer APKs send 'ONLINE' for both Razorpay checkout and PRIVATE_BID load publishing.
+            // Normalize to UPI here; PRIVATE_BID creation clears paymentMethod to null so no payment is taken upfront.
+            if (upper === 'ONLINE') return PaymentMethod.UPI;
+            return upper;
+        },
+        z.nativeEnum(PaymentMethod).nullable().optional()
+    ),
     // Fare from the pricing engine — stored as totalFare until Pricing Engine is fully server-side
     estimatedFare: z.number().positive().optional(),
     estimatedDistanceKm: z.number().positive().optional(),

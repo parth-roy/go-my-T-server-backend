@@ -369,6 +369,8 @@ export async function createBooking(customerId: string, data: CreateBookingInput
             booking = await prisma.booking.create({
                 data: {
                     ...bookingData,
+                    // Live-bidding loads must never lock or require an upfront payment method
+                    ...(bookingData.bookingMode === BookingMode.PRIVATE_BID ? { paymentMethod: null } : {}),
                     customerNote: rawCustomerNote
                         ? (pickupTime && !rawCustomerNote.includes(pickupTime)
                             ? `${rawCustomerNote} (Pickup: ${pickupTime})`
