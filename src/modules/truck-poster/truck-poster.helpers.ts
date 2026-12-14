@@ -180,26 +180,40 @@ const REGIONAL_INSTRUCTIONS: Record<string, RegionalInstruction> = {
 export function detectRegionalLanguageCode(city?: string | null, state?: string | null): string {
   const haystack = `${city || ''} ${state || ''}`.toLowerCase();
 
-  if (/bengaluru|bangalore|mysuru|mysore|mangaluru|mangalore|hubballi|hubli|belagavi|belgaum|karnataka/.test(haystack)) return 'kn';
-  if (/kolkata|howrah|barrackpore|barasat|dankuni|durgapur|asansol|siliguri|haldia|kharagpur|malda|west bengal|wb\b/.test(haystack)) return 'bn';
-  if (/mumbai|pune|nagpur|nashik|thane|aurangabad|kolhapur|solapur|navi mumbai|bhiwandi|maharashtra/.test(haystack)) return 'mr';
-  if (/chennai|coimbatore|madurai|trichy|tiruchirappalli|salem|hosur|tiruppur|erode|tamil nadu/.test(haystack)) return 'ta';
-  if (/hyderabad|secunderabad|warangal|vijayawada|visakhapatnam|vizag|tirupati|guntur|telangana|andhra/.test(haystack)) return 'te';
-  if (/ahmedabad|surat|vadodara|rajkot|jamnagar|bhavnagar|vapi|ankleshwar|gandhidham|gujarat/.test(haystack)) return 'gu';
+  if (/bengaluru|bangalore|mysuru|mysore|mangaluru|mangalore|hubballi|hubli|belagavi|belgaum|tumakuru|tumkur|shivamogga|shimoga|davanagere|ballari|bellary|karnataka/.test(haystack)) return 'kn';
+  if (/kolkata|howrah|barrackpore|barasat|dankuni|durgapur|asansol|siliguri|haldia|kharagpur|malda|24 parganas|nadia|hooghly|bardhaman|burdwan|bankura|murshidabad|midnapore|medinipur|jalpaiguri|krishnanagar|cooch behar|birbhum|purulia|serampore|uluberia|sankrail|west bengal|\bwb\b/.test(haystack)) return 'bn';
+  if (/mumbai|pune|nagpur|nashik|thane|aurangabad|chhatrapati sambhajinagar|kolhapur|solapur|navi mumbai|bhiwandi|palghar|satara|sangli|maharashtra/.test(haystack)) return 'mr';
+  if (/chennai|coimbatore|madurai|trichy|tiruchirappalli|salem|hosur|tiruppur|erode|vellore|thoothukudi|tamil nadu/.test(haystack)) return 'ta';
+  if (/hyderabad|secunderabad|warangal|vijayawada|visakhapatnam|vizag|tirupati|guntur|nellore|rajahmundry|kakinada|telangana|andhra/.test(haystack)) return 'te';
+  if (/ahmedabad|surat|vadodara|rajkot|jamnagar|bhavnagar|vapi|ankleshwar|gandhidham|morbi|gujarat/.test(haystack)) return 'gu';
   if (/ludhiana|amritsar|jalandhar|patiala|bathinda|mohali|chandigarh|punjab/.test(haystack)) return 'pa';
-  if (/kochi|cochin|trivandrum|thiruvananthapuram|kozhikode|thrissur|kerala/.test(haystack)) return 'ml';
-  if (/bhubaneswar|cuttack|rourkela|puri|sambalpur|odisha|orissa/.test(haystack)) return 'or';
+  if (/kochi|cochin|trivandrum|thiruvananthapuram|kozhikode|thrissur|kollam|kerala/.test(haystack)) return 'ml';
+  if (/bhubaneswar|cuttack|rourkela|puri|sambalpur|paradeep|berhampur|odisha|orissa/.test(haystack)) return 'or';
   return 'hi';
+}
+
+function withGuideAliases(item: RegionalInstruction) {
+  return {
+    ...item,
+    code: item.langCode,
+    name: item.langName,
+    headline: item.title,
+    description: item.body,
+  };
 }
 
 export function getBilingualPosterGuidance(city?: string | null, state?: string | null, explicitLang?: string | null) {
   const detectedCode = explicitLang && REGIONAL_INSTRUCTIONS[explicitLang]
     ? explicitLang
     : detectRegionalLanguageCode(city, state);
+  const en = withGuideAliases(REGIONAL_INSTRUCTIONS.en);
+  const regional = withGuideAliases(REGIONAL_INSTRUCTIONS[detectedCode] || REGIONAL_INSTRUCTIONS.hi);
   return {
     detectedLangCode: detectedCode,
-    english: REGIONAL_INSTRUCTIONS.en,
-    regional: REGIONAL_INSTRUCTIONS[detectedCode] || REGIONAL_INSTRUCTIONS.hi,
-    allLanguages: Object.values(REGIONAL_INSTRUCTIONS),
+    preferredLang: detectedCode,
+    english: en,
+    en,
+    regional,
+    allLanguages: Object.values(REGIONAL_INSTRUCTIONS).map(withGuideAliases),
   };
 }
