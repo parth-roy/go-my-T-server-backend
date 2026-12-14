@@ -2916,4 +2916,59 @@ model ReconciliationException {
   @@map("reconciliation_exceptions")
 }
 
+// ─────────────────────────────────────────────────────────────────────────────
+// DYNAMIC TRUCK QR POSTERS & SCAN ANALYTICS
+// ─────────────────────────────────────────────────────────────────────────────
+model TruckPoster {
+  id               String      @id @default(uuid())
+  truckSlug        String      @unique // e.g. "KA03-7482"
+  truckCode        String      @unique // e.g. "GMT-KA03-7482"
+  driverName       String
+  phone            String
+  email            String?
+  city             String
+  state            String?
+  transportHub     String?
+  vehicleType      VehicleType
+  vehicleLabel     String
+  capacityLabel    String
+  vehicleNumber    String
+  permitLabel      String      @default("All India Permit")
+  stickerSize      String      @default("12x12") // "6x6" | "12x12"
+  sourceChannel    String      // "WEBSITE_ONBOARDING" | "WHATSAPP_PARTNER" | "DRIVER_APP"
+  preferredLang    String      @default("en")
+  posterPngUrl     String?
+  stickerPdfUrl    String?
+  qrTargetUrl      String
+  isKycVerified    Boolean     @default(false)
+  formDriverLeadId String?     @unique
+  driverId         String?     @unique
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+
+  scans QrScan[]
+
+  @@index([phone])
+  @@index([vehicleNumber])
+  @@index([city, vehicleType])
+  @@map("truck_posters")
+}
+
+model QrScan {
+  id              String      @id @default(uuid())
+  truckPosterId   String
+  truckPoster     TruckPoster @relation(fields: [truckPosterId], references: [id], onDelete: Cascade)
+  truckSlug       String
+  source          String      @default("direct") // "qr_print" | "wa_card" | "direct"
+  city            String?
+  userAgent       String?
+  convertedToLead Boolean     @default(false)
+  scannedAt       DateTime    @default(now())
+
+  @@index([truckPosterId, scannedAt])
+  @@index([truckSlug])
+  @@map("qr_scans")
+}
+
+
 

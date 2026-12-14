@@ -18,12 +18,14 @@ export const UploadFolder = {
   FITNESS_DOCS:  'fitness_docs',
   PERMIT_DOCS:   'permit_docs',
   SELFIES:       'selfies',
+  CARDS:         'cards',
+  STICKERS:      'stickers',
   UPLOADS:       'uploads',   // fallback / generic
 } as const;
 
 export type UploadFolderType = typeof UploadFolder[keyof typeof UploadFolder];
 
-export const PUBLIC_FOLDERS = new Set<string>(['profile', 'profiles', 'banners']);
+export const PUBLIC_FOLDERS = new Set<string>(['profile', 'profiles', 'banners', 'cards', 'stickers']);
 
 /**
  * Determine if an upload folder contains sensitive/private documents (KYC, DL, RC, POD, etc.)
@@ -199,6 +201,37 @@ export const s3Service = {
     } catch (error: any) {
       logger.error('[S3] Upload error:', { message: error.message, code: error.Code });
       return { success: false, error: error.message ?? 'Upload failed' };
+    }
+  },
+
+  /**
+   * Upload a deterministic public asset at an exact S3 key (e.g. cards/KA03-7482.png).
+   */
+  uploadDeterministicPublic: async (
+    key: string,
+    file: Buffer,
+    contentType: string,
+  ): Promise<UploadResult> => {
+    if (!env.DO_SPACES_KEY || !env.DO_SPACES_SECRET) {
+      return { success: false, error: 'DO_SPACES_NOT_CONFIGURED' };
+    }
+    const cleanKey = key.replace(/^\/+/, '');
+    try {
+      const command = new PutObjectCommand({
+        Bucket: BUCKET,
+        Key: cleanKey,
+        Body: file,
+        ContentType: contentType,
+        ACL: 'public-read',
+        CacheControl: 'public, max-age=3600',
+      });
+      await s3Client.send(command);
+      const url = `${CDN_BASE}/${cleanKey}`;
+      logger.info(`[S3] Uploaded deterministic public asset → ${url}`);
+      return { success: true, url, key: cleanKey, isPrivate: false };
+    } catch (error: any) {
+      logger.error('[S3] Deterministic upload error:', { message: error?.message, code: error?.Code });
+      return { success: false, error: error?.message ?? 'Upload failed' };
     }
   },
 

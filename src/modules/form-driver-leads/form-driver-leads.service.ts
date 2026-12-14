@@ -270,8 +270,32 @@ export class FormDriverLeadService {
       });
     }).catch(() => {});
 
+    // Generate dynamic Truck QR + PNG card + Vector Sticker PDF immediately for website onboarding
+    let truckPosterData: { poster: any; guidance: any } | null = null;
+    try {
+      const { createOrUpdateTruckPoster } = await import('@modules/truck-poster/truck-poster.service');
+      truckPosterData = await createOrUpdateTruckPoster({
+        driverName: lead.name,
+        phone: lead.phone,
+        email: lead.email,
+        city: lead.city || toStr(data.givenDistrict) || 'India',
+        state: lead.state || toStr(data.givenState) || null,
+        transportHub: lead.transportHub,
+        vehicleType: lead.vehicleType,
+        vehicleNumber: lead.vehicleNumber,
+        sourceChannel: 'WEBSITE_ONBOARDING',
+        formDriverLeadId: lead.id,
+        isKycVerified: lead.status === LeadStatus.APPROVED,
+        preferredLang: toNullableStr(data.preferredLang),
+      });
+    } catch (posterErr) {
+      logger.error('[TruckPoster] Failed to auto-generate poster on createLead', posterErr);
+    }
+
     const resultLead: any = {
       ...lead,
+      truckPoster: truckPosterData?.poster || null,
+      posterGuidance: truckPosterData?.guidance || null,
       isExisting: Boolean(existingLead),
       alreadySubmitted: Boolean(existingLead),
       existingRecord: existingLead ? {
@@ -587,10 +611,38 @@ export class FormDriverLeadService {
       },
     });
 
+    // Sync linked TruckPoster KYC verification & driverId after paid onboarding
+    let verifiedPoster = lead.truckPoster || null;
+    try {
+      const { createOrUpdateTruckPoster } = await import('@modules/truck-poster/truck-poster.service');
+      const updatedPoster = await createOrUpdateTruckPoster({
+        driverName: lead.name,
+        phone: cleanPhone,
+        email: lead.email,
+        city: lead.city || String(city || 'India'),
+        state: lead.state || null,
+        transportHub: lead.transportHub,
+        vehicleType: lead.vehicleType,
+        vehicleNumber: lead.vehicleNumber,
+        sourceChannel: 'WEBSITE_ONBOARDING',
+        formDriverLeadId: lead.id,
+        driverId: driver.id,
+        isKycVerified: true,
+      });
+      verifiedPoster = updatedPoster.poster;
+    } catch (posterErr) {
+      logger.error('[TruckPoster] Failed to sync verified poster on onboardWithPayment', posterErr);
+    }
+
     logger.info(`[DriverOnboarding] Successfully onboarded driver ${cleanPhone} with 90-day premium membership until ${endDate.toISOString()}`);
 
     return {
-      lead,
+      lead: {
+        ...lead,
+        truckPoster: verifiedPoster,
+      },
+      truckPoster: verifiedPoster,
+      posterGuidance: lead.posterGuidance || null,
       user: {
         id: user.id,
         phone: user.phone,
@@ -874,10 +926,16 @@ export class FormDriverLeadService {
   }
 
   async updateLeadStatus(id: string, status: string, notes?: string) {
-    return prisma.formDriverLead.update({
+    const updated = await prisma.formDriverLead.update({
       where: { id },
       data: { status: status as any, notes }
     });
+    // Sync dynamic TruckPoster KYC badge status without regenerating physical stickers
+    await prisma.truckPoster.updateMany({
+      where: { formDriverLeadId: id },
+      data: { isKycVerified: status === 'APPROVED' },
+    }).catch(() => {});
+    return updated;
   }
 
   private async syncToGoogleSheets(lead: any) {
