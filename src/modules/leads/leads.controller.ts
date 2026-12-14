@@ -648,13 +648,17 @@ export const getDriverWhatsAppLeads = async (req: Request, res: Response, next: 
         }
       }
 
+      const isQrBooking =
+        item.intent === 'TRUCK_QR_BOOKING' ||
+        (item.inquiryNumber && item.inquiryNumber.startsWith('WB-'));
+
       return {
         id: item.id,
-        bookingNumber: item.inquiryNumber, // Starts with WA- -> Driver LoadItem automatically flags as LoadSource.whatsApp
+        bookingNumber: item.inquiryNumber, // WA- => WhatsApp Lead badge; WB- => Web Booking badge
         sourceBookingId: item.id,
         bookingId: item.id,
-        source: 'WHATSAPP',
-        bookingMode: 'WHATSAPP_LEAD',
+        source: isQrBooking ? 'GMT_WEB' : 'WHATSAPP',
+        bookingMode: isQrBooking ? 'GMT_QR_BOOKING' : 'WHATSAPP_LEAD',
         pickupAddress: pickup,
         pickup: pickup,
         pickupCity: item.pickupCity || item.city || 'All Cities',

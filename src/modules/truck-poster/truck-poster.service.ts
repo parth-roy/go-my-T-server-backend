@@ -11,7 +11,9 @@ import {
   resolveVehicleMeta,
 } from './truck-poster.helpers';
 import { renderPosterPng, renderStickerPdf, PosterRenderPayload } from './truck-poster.generator';
-import { VehicleType } from '@prisma/client';
+import { VehicleType, NotificationType } from '@prisma/client';
+import { createNotification } from '@modules/notifications/inapp.notification.service';
+import { notificationService } from '@modules/notifications/notification.service';
 
 const API_FALLBACK_BASE = 'https://api.gomytruck.com/api/v1';
 
@@ -500,9 +502,85 @@ export async function bookViaTruckQr(
     notes: lead.notes || '',
   }).catch(() => {});
 
+  // Dual-save to WhatsAppInquiry so Driver App Home / Live Booking Loads feed shows it immediately
+  const qrBookingNumber = `WB-QR-${Math.floor(100000 + Math.random() * 900000)}`;
+  const resolvedPickup = String(body.pickupLocation || poster.city || '').trim() || poster.city;
+  const resolvedDrop = String(body.dropLocation || '').trim() || null;
+
+  await prisma.whatsAppInquiry.create({
+    data: {
+      inquiryNumber: qrBookingNumber,
+      intent: 'TRUCK_QR_BOOKING',
+      name: String(body.customerName || 'Shipper').trim(),
+      phone: cleanCustomerPhone,
+      pickupCity: resolvedPickup,
+      dropCity: resolvedDrop,
+      vehicleType: poster.vehicleLabel,
+      goodsType: body.goodsType ? String(body.goodsType).trim() : 'General Cargo',
+      city: poster.city,
+      vehicleNumber: poster.vehicleNumber,
+      bookingNumber: qrBookingNumber,
+      sourceUrl: poster.qrTargetUrl,
+      status: 'AVAILABLE',
+      notes: [
+        `Direct Truck QR Booking (${poster.truckCode} - ${poster.driverName})`,
+        body.notes || '',
+      ].filter(Boolean).join(' | '),
+    },
+  }).catch((err) => {
+    logger.warn(`[TruckPoster] WhatsAppInquiry dual-save failed: ${err?.message}`);
+  });
+
+  // Notify the truck owner / driver directly in Driver App (In-App + FCM Push) if registered
+  try {
+    let targetUser: { id: string; fcmToken: string | null } | null = null;
+    if (poster.driverId) {
+      const drv = await prisma.driver.findUnique({
+        where: { id: poster.driverId },
+        select: { user: { select: { id: true, fcmToken: true } } },
+      });
+      targetUser = drv?.user || null;
+    }
+    if (!targetUser && poster.phone) {
+      targetUser = await prisma.user.findUnique({
+        where: { phone: poster.phone },
+        select: { id: true, fcmToken: true },
+      });
+    }
+
+    if (targetUser) {
+      const notifTitle = `🚛 Direct QR Booking (${poster.truckCode})`;
+      const notifBody = `${String(body.customerName || 'A customer').trim()} wants to book your ${poster.vehicleLabel} from ${resolvedPickup}${resolvedDrop ? ` to ${resolvedDrop}` : ''}. Open Loads to view & call!`;
+
+      await createNotification(
+        targetUser.id,
+        notifTitle,
+        notifBody,
+        NotificationType.BOOKING_STATUS,
+        lead.id,
+      );
+
+      if (targetUser.fcmToken?.trim()) {
+        await notificationService.sendToDevice(targetUser.fcmToken.trim(), {
+          title: notifTitle,
+          body: notifBody,
+          data: {
+            type: 'NEW_BOOKING',
+            leadId: lead.id,
+            bookingNumber: qrBookingNumber,
+            truckCode: poster.truckCode,
+          },
+        });
+      }
+    }
+  } catch (notifErr: any) {
+    logger.warn(`[TruckPoster] Driver notification warning: ${notifErr?.message}`);
+  }
+
   return {
     booked: true,
     leadId: lead.id,
+    bookingNumber: qrBookingNumber,
     truckCode: poster.truckCode,
     driverName: poster.driverName,
     vehicleLabel: poster.vehicleLabel,
