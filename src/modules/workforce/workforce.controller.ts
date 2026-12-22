@@ -181,8 +181,9 @@ export async function updateSettings(req: Request, res: Response, next: NextFunc
 
 export async function deleteAccount(req: Request, res: Response, next: NextFunction) {
   try {
-    const result = await service.deleteAccount(req.user!.id);
-    sendSuccess(res, result, 'Account successfully deleted');
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason : undefined;
+    const result = await service.deleteAccount(req.user!.id, reason);
+    sendSuccess(res, result, 'Deletion request sent. Your account will be deleted once admin approves.');
   } catch (err) { next(err); }
 }
 

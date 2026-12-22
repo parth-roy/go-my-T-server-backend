@@ -45,6 +45,8 @@ import { brokerRouter } from '@modules/broker/broker.router';
 import { telemetryRouter } from '@modules/telemetry/telemetry.router';
 import { appVersionRouter } from '@modules/app-version/app-version.router';
 import { truckPosterRouter } from '@modules/truck-poster/truck-poster.router';
+import { accountDeletionRouter } from '@modules/account-deletion/account-deletion.router';
+import { talentRouter, talentInternalSyncRouter } from '@modules/talent/talent.router';
 import { idempotencyMiddleware } from '@shared/middleware/idempotency.middleware';
 import { correlationMiddleware } from '@shared/middleware/correlation.middleware';
 
@@ -109,7 +111,14 @@ export function createApp(): Application {
     handleRazorpayXWebhook,
   );
 
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({
+    limit: '10mb',
+    verify: (req: any, _res, buf) => {
+      if (req.originalUrl && req.originalUrl.startsWith('/api/v1/internal/talent-sync')) {
+        req.rawBody = buf.toString('utf8');
+      }
+    },
+  }));
   app.use(express.urlencoded({ extended: true, limit: '10mb' }));
   app.use(compression());
   app.use(idempotencyMiddleware());
@@ -216,6 +225,9 @@ export function createApp(): Application {
   app.use('/api/v1/telemetry', telemetryRouter);
   app.use('/api/v1/app-version', appVersionRouter);
   app.use('/api/v1/trucks', truckPosterRouter);
+  app.use('/api/v1/account-deletion-requests', accountDeletionRouter);
+  app.use('/api/v1/talent', talentRouter);
+  app.use('/api/v1/internal/talent-sync', talentInternalSyncRouter);
 
   // Leads
   app.use('/api/v1/leads', publicLeadsRouter);

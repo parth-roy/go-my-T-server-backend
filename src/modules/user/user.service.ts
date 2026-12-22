@@ -1,5 +1,14 @@
 import { prisma } from '@shared/db/prisma';
 import { AppError } from '@shared/errors/AppError';
+import {
+  BARRACKPORE_LAT,
+  BARRACKPORE_LNG,
+  isBarrackporeText,
+  isFallbackCoordinate,
+  isNearCoord,
+  resolveIndianCoordinates,
+} from '@shared/geo/indianCities';
+import { recordAccountDeletionRequest } from '@modules/account-deletion/account-deletion.service';
 import type {
   UpdateProfileInput,
   AddAddressInput,
@@ -318,6 +327,37 @@ export async function getAddresses(userId: string) {
   });
 }
 
+function healAddressCoordinates(data: {
+  addressLine1?: string;
+  city?: string;
+  state?: string;
+  pincode?: string;
+  latitude?: number;
+  longitude?: number;
+}): { latitude: number; longitude: number } {
+  const locationContext = `${data.addressLine1 || ''} ${data.city || ''} ${data.state || ''} ${data.pincode || ''}`.trim();
+  if (
+    data.latitude != null &&
+    data.longitude != null &&
+    Number.isFinite(data.latitude) &&
+    Number.isFinite(data.longitude) &&
+    !(data.latitude === 0 && data.longitude === 0)
+  ) {
+    // Reject legacy Flutter fallback (22.7667, 88.3667) when the user's address is NOT in Barrackpore
+    if (
+      isNearCoord(data.latitude, data.longitude, BARRACKPORE_LAT, BARRACKPORE_LNG) &&
+      !isBarrackporeText(locationContext)
+    ) {
+      const resolved = resolveIndianCoordinates(null, null, locationContext);
+      return { latitude: resolved.lat, longitude: resolved.lng };
+    }
+    return { latitude: data.latitude, longitude: data.longitude };
+  }
+
+  const resolved = resolveIndianCoordinates(null, null, locationContext);
+  return { latitude: resolved.lat, longitude: resolved.lng };
+}
+
 export async function addAddress(userId: string, data: AddAddressInput) {
   // If this address is being set as default, unset all existing defaults first
   if (data.isDefault) {
@@ -331,9 +371,27 @@ export async function addAddress(userId: string, data: AddAddressInput) {
   const existingCount = await prisma.savedAddress.count({ where: { userId } });
   const isDefault = existingCount === 0 ? true : data.isDefault;
 
-  return prisma.savedAddress.create({
-    data: { ...data, isDefault, userId },
+  const { latitude, longitude } = healAddressCoordinates(data);
+
+  const created = await prisma.savedAddress.create({
+    data: { ...data, latitude, longitude, isDefault, userId },
   });
+
+  // Sync Worker location if worker has missing/fallback coordinates
+  if (isDefault) {
+    const worker = await prisma.worker.findUnique({
+      where: { userId },
+      select: { id: true, currentLat: true, currentLng: true },
+    });
+    if (worker && (worker.currentLat == null || worker.currentLng == null || isFallbackCoordinate(worker.currentLat, worker.currentLng))) {
+      await prisma.worker.update({
+        where: { id: worker.id },
+        data: { currentLat: latitude, currentLng: longitude, lastLocationAt: new Date() },
+      });
+    }
+  }
+
+  return created;
 }
 
 export async function updateAddress(
@@ -355,9 +413,18 @@ export async function updateAddress(
     });
   }
 
+  const healed = healAddressCoordinates({
+    addressLine1: data.addressLine1 ?? address.addressLine1,
+    city: data.city ?? address.city,
+    state: data.state ?? address.state,
+    pincode: data.pincode ?? address.pincode,
+    latitude: data.latitude ?? address.latitude,
+    longitude: data.longitude ?? address.longitude,
+  });
+
   return prisma.savedAddress.update({
     where: { id: addressId },
-    data,
+    data: { ...data, latitude: healed.latitude, longitude: healed.longitude },
   });
 }
 
@@ -613,8 +680,6 @@ export async function getVerifiedWorkers(query: GetVerifiedWorkersQuery) {
         select: {
           id: true,
           name: true,
-          phone: true,
-          email: true,
           profileImageUrl: true,
           role: true,
           createdAt: true,
@@ -622,10 +687,8 @@ export async function getVerifiedWorkers(query: GetVerifiedWorkersQuery) {
             select: {
               id: true,
               label: true,
-              addressLine1: true,
               city: true,
               state: true,
-              pincode: true,
               isDefault: true,
             },
           },
@@ -639,36 +702,16 @@ export async function getVerifiedWorkers(query: GetVerifiedWorkersQuery) {
     },
   });
 
-  // Cross-reference location from FormGigLead where user phone matches
-  const phones = allVerifiedWorkers
-    .map((w) => w.user.phone)
-    .filter(Boolean) as string[];
-
-  const leads = await prisma.formGigLead.findMany({
-    where: { phone: { in: phones } },
-    select: { phone: true, city: true, givenState: true },
-  });
-
-  const phoneToLocation = new Map<string, { city: string; state: string }>();
-  for (const l of leads) {
-    if (!phoneToLocation.has(l.phone)) {
-      phoneToLocation.set(l.phone, {
-        city: l.city,
-        state: l.givenState || l.city,
-      });
-    }
-  }
-
   const stateSet = new Set<string>();
   const categorySet = new Set<string>();
 
-  // Resolve clean location and skills for all verified workers
+  // Resolve clean location and skills for all verified workers (no formGigLead cross-reference, no raw PII leakage)
   const resolvedList = allVerifiedWorkers.map((w) => {
     const primaryAddress =
       w.user.addresses.find((a) => a.isDefault) || w.user.addresses[0];
 
-    let city = 'Kolkata';
-    let state = 'West Bengal';
+    let city = 'Unspecified';
+    let state = 'Unspecified';
 
     if (
       primaryAddress &&
@@ -676,18 +719,16 @@ export async function getVerifiedWorkers(query: GetVerifiedWorkersQuery) {
       primaryAddress.state !== 'Unknown' &&
       primaryAddress.state.trim().length > 0
     ) {
-      city = primaryAddress.city || city;
+      city = primaryAddress.city?.trim() || 'Unspecified';
       state = primaryAddress.state.trim();
-    } else if (w.user.phone && phoneToLocation.has(w.user.phone)) {
-      const match = phoneToLocation.get(w.user.phone)!;
-      city = match.city || city;
-      state = match.state || state;
     } else if (w.preferredWork && w.preferredWork.startsWith('{')) {
       try {
         const parsed = JSON.parse(w.preferredWork);
-        if (parsed.workAreaLocality) {
-          city = parsed.workAreaLocality;
-          state = 'Maharashtra';
+        if (parsed.workAreaLocality && typeof parsed.workAreaLocality === 'string') {
+          city = parsed.workAreaLocality.trim();
+        }
+        if (parsed.state && typeof parsed.state === 'string') {
+          state = parsed.state.trim();
         }
       } catch (_) {}
     } else if (w.currentLat && w.currentLng) {
@@ -706,19 +747,28 @@ export async function getVerifiedWorkers(query: GetVerifiedWorkersQuery) {
       }
     }
 
-    stateSet.add(state);
+    if (state !== 'Unspecified') {
+      stateSet.add(state);
+    }
 
     const categories = parseWorkerSkills(w.preferredWork);
     for (const c of categories) {
       categorySet.add(c);
     }
 
+    const rawName = (w.user.name || '').trim();
+    const parts = rawName.split(/\s+/).filter(Boolean);
+    const displayName =
+      parts.length === 0
+        ? 'Verified Professional'
+        : parts.length === 1
+          ? parts[0]
+          : `${parts[0]} ${parts[parts.length - 1][0].toUpperCase()}.`;
+
     return {
       id: w.id,
       userId: w.userId,
-      name: w.user.name || 'Verified Professional',
-      phone: w.user.phone || '',
-      email: w.user.email || '',
+      name: displayName,
       profileImageUrl: w.user.profileImageUrl || '',
       rating: w.rating || 5.0,
       totalJobs: w.totalJobs || 0,
@@ -729,7 +779,6 @@ export async function getVerifiedWorkers(query: GetVerifiedWorkersQuery) {
       primaryCategory: categories[0] || 'Technician',
       state,
       city,
-      addressLine: primaryAddress?.addressLine1 || '',
       languages: w.languages || ['Hindi', 'English'],
       availableTime: w.availableTime || '8:00 AM - 8:00 PM',
       badges: w.workerBadges.map((b) => b.badge.name),
@@ -757,7 +806,6 @@ export async function getVerifiedWorkers(query: GetVerifiedWorkersQuery) {
     filtered = filtered.filter(
       (w) =>
         w.name.toLowerCase().includes(s) ||
-        w.phone.includes(s) ||
         w.city.toLowerCase().includes(s) ||
         w.state.toLowerCase().includes(s) ||
         w.categories.some((c) => c.toLowerCase().includes(s))
@@ -776,5 +824,35 @@ export async function getVerifiedWorkers(query: GetVerifiedWorkersQuery) {
     totalPages: Math.ceil(total / limit) || 1,
     availableStates: Array.from(stateSet).sort(),
     availableCategories: Array.from(categorySet).sort(),
+  };
+}
+
+export async function deleteMyAccount(
+  userId: string,
+  reason?: string,
+  source: 'CUSTOMER_APP' | 'DRIVER_APP' | 'WORKFORCE_APP' | 'WEB_DELETE_PAGE' = 'CUSTOMER_APP',
+) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, phone: true, email: true },
+  });
+  if (!user) throw AppError.notFound('User not found');
+
+  const reqRecord = await recordAccountDeletionRequest(
+    {
+      phone: user.phone ?? undefined,
+      email: user.email ?? undefined,
+      reason,
+      source,
+    },
+    userId,
+  );
+
+  // Keep account active until a company admin approves the deletion request.
+  return {
+    deleted: false,
+    pendingApproval: true,
+    status: reqRecord.status,
+    requestId: reqRecord.id,
   };
 }

@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { rateLimit } from 'express-rate-limit';
 import { authenticate } from '@shared/middleware/auth.middleware';
 import { validate } from '@shared/middleware/validate';
 import * as UserController from './user.controller';
@@ -11,12 +12,21 @@ import {
   addTeamMemberSchema,
   updateTeamMemberSchema,
   updateFcmTokenSchema,
+  deleteMyAccountSchema,
 } from './user.schema';
 
 export const userRouter = Router();
 
-// GET /api/v1/users/verified-workers — Public/Hirer directory of admin-verified workers (onboarded from app/web)
-userRouter.get('/verified-workers', UserController.getVerifiedWorkers);
+const publicDirectoryLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many requests, please try again later.', code: 'RATE_LIMITED' },
+});
+
+// GET /api/v1/users/verified-workers — Public/Hirer directory of admin-verified workers (PII masked)
+userRouter.get('/verified-workers', publicDirectoryLimiter, UserController.getVerifiedWorkers);
 
 // All user routes below require authentication
 userRouter.use(authenticate);
@@ -30,6 +40,7 @@ userRouter.put('/me', validate(updateProfileSchema), UserController.updateProfil
 userRouter.patch('/me/fcm-token', validate(updateFcmTokenSchema), UserController.updateFcmToken);
 userRouter.put('/me/fcm-token', validate(updateFcmTokenSchema), UserController.updateFcmToken);
 userRouter.delete('/me/fcm-token', UserController.clearFcmToken);
+userRouter.delete('/me/account', validate(deleteMyAccountSchema), UserController.deleteMyAccount);
 
 // POST /api/v1/users/me/avatar — upload profile picture (max 3 MB JPEG/PNG/WEBP)
 // uploadAvatar is the multer middleware (3 MB limit + image-only filter)

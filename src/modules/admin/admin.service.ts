@@ -1996,20 +1996,32 @@ export async function setDriverDocVerified(driverId: string, input: DocVerifiedI
   const driver = await prisma.driver.findUnique({ where: { id: driverId }, include: { user: true } });
   if (!driver) throw AppError.notFound('Driver not found');
 
+  const now = new Date();
   await prisma.$transaction([
-    prisma.driver.update({ 
-      where: { id: driverId }, 
-      data: { 
+    prisma.driver.update({
+      where: { id: driverId },
+      data: {
         isDocVerified: input.isDocVerified,
-        status: input.isDocVerified ? undefined : 'OFFLINE'
-      } 
+        status: input.isDocVerified ? undefined : 'OFFLINE',
+        ...(input.isDocVerified ? { dlVerifStatus: 'VERIFIED', dlVerifiedAt: now } : {}),
+      },
     }),
-    ...(input.isDocVerified ? [
-      prisma.user.update({
-        where: { id: driver.userId },
-        data: { profileComplete: true }
-      })
-    ] : [])
+    ...(input.isDocVerified
+      ? [
+          prisma.driverDocument.updateMany({
+            where: { driverId, status: { not: DocumentStatus.VERIFIED } },
+            data: { status: DocumentStatus.VERIFIED, verifiedAt: now, rejectedReason: null },
+          }),
+          prisma.vehicle.updateMany({
+            where: { driver: { id: driverId } },
+            data: { rcVerifStatus: 'VERIFIED', rcVerifiedAt: now },
+          }),
+          prisma.user.update({
+            where: { id: driver.userId },
+            data: { profileComplete: true },
+          }),
+        ]
+      : []),
   ]);
 
   if (input.isDocVerified) {
@@ -3064,6 +3076,10 @@ export async function verifyWorkerDocuments(workerId: string, input: any) {
     });
   }
 
+  import('@modules/talent/talent-sync.service')
+    .then((m) => m.syncWorkerToTalentProfile(workerId))
+    .catch(() => {});
+
   return { success: true };
 }
 
@@ -3975,6 +3991,108 @@ export async function exportDriverBidsCsv() {
   });
 
   return header + rows.join('\n');
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ACCOUNT DELETION & RETENTION REQUESTS
+// ─────────────────────────────────────────────────────────────────────────────
+
+export async function getAccountDeletionRequests(q: {
+  page?: number;
+  limit?: number;
+  status?: string;
+  source?: string;
+  search?: string;
+}) {
+  const page = Math.max(1, q.page ?? 1);
+  const limit = Math.min(100, Math.max(1, q.limit ?? 30));
+  const where: any = {};
+
+  if (q.status && q.status !== 'all') where.status = q.status;
+  if (q.source && q.source !== 'all') where.source = q.source;
+  if (q.search && q.search.trim().length > 0) {
+    const s = q.search.trim();
+    where.OR = [
+      { phone: { contains: s, mode: 'insensitive' } },
+      { email: { contains: s, mode: 'insensitive' } },
+      { userName: { contains: s, mode: 'insensitive' } },
+      { city: { contains: s, mode: 'insensitive' } },
+      { reason: { contains: s, mode: 'insensitive' } },
+    ];
+  }
+
+  const [data, total, pendingCount, webCount, appCount] = await Promise.all([
+    prisma.accountDeletionRequest.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      skip: (page - 1) * limit,
+      take: limit,
+    }),
+    prisma.accountDeletionRequest.count({ where }),
+    prisma.accountDeletionRequest.count({ where: { status: 'PENDING' } }),
+    prisma.accountDeletionRequest.count({ where: { source: 'WEB_DELETE_PAGE' } }),
+    prisma.accountDeletionRequest.count({ where: { source: { in: ['WORKFORCE_APP', 'CUSTOMER_APP', 'DRIVER_APP'] } } }),
+  ]);
+
+  return {
+    data,
+    total,
+    page,
+    limit,
+    summary: { pendingCount, webCount, appCount },
+  };
+}
+
+export async function updateAccountDeletionRequest(
+  id: string,
+  input: { status?: string; adminNotes?: string; reactivateUser?: boolean },
+) {
+  const existing = await prisma.accountDeletionRequest.findUnique({ where: { id } });
+  if (!existing) throw AppError.notFound('Deletion request not found');
+
+  const resolvedAt =
+    input.status && ['RETAINED', 'PROCESSED', 'DISMISSED'].includes(input.status)
+      ? new Date()
+      : existing.resolvedAt;
+
+  const updated = await prisma.accountDeletionRequest.update({
+    where: { id },
+    data: {
+      ...(input.status ? { status: input.status } : {}),
+      ...(input.adminNotes !== undefined ? { adminNotes: input.adminNotes } : {}),
+      resolvedAt,
+    },
+  });
+
+  if (existing.userId) {
+    if (input.status === 'PROCESSED') {
+      // Only deactivate account after explicit admin approval
+      await prisma.$transaction([
+        prisma.user.update({
+          where: { id: existing.userId },
+          data: { isActive: false, fcmToken: null },
+        }),
+        prisma.worker.updateMany({
+          where: { userId: existing.userId },
+          data: { isActive: false, status: 'OFFLINE' },
+        }),
+        prisma.driver.updateMany({
+          where: { userId: existing.userId },
+          data: { status: 'OFFLINE' },
+        }),
+      ]);
+    } else if (input.reactivateUser || input.status === 'RETAINED') {
+      await prisma.$transaction([
+        prisma.user.update({ where: { id: existing.userId }, data: { isActive: true } }),
+        prisma.worker.updateMany({ where: { userId: existing.userId }, data: { isActive: true } }),
+      ]);
+    }
+    import('@modules/talent/talent-sync.service')
+      .then((m) => m.syncWorkerDeactivationByUserId(existing.userId!))
+      .catch(() => {});
+  }
+
+  return updated;
 }
 
 

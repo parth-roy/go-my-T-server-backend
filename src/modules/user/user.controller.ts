@@ -243,3 +243,16 @@ export async function getVerifiedWorkers(req: Request, res: Response, next: Next
     next(err);
   }
 }
+
+export async function deleteMyAccount(req: Request, res: Response, next: NextFunction) {
+  try {
+    const result = await UserService.deleteMyAccount(
+      req.user!.id,
+      req.body?.reason,
+      req.body?.source || 'CUSTOMER_APP',
+    );
+    sendSuccess(res, result, 'Deletion request sent. Your account will be deleted once admin approves.');
+  } catch (err) {
+    next(err);
+  }
+}

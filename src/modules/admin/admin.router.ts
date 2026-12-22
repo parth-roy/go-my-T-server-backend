@@ -206,3 +206,7 @@ adminRouter.get('/reconciliation/exceptions', reconCtrl.listExceptions);
 adminRouter.get('/reconciliation/exceptions/:id', reconCtrl.getExceptionById);
 adminRouter.post('/reconciliation/exceptions/:id/resolve', reconCtrl.resolveException);
 
+// ── Account Deletion & Retention Requests ─────────────────────────────────────
+adminRouter.get('/deletion-requests', ctrl.listAccountDeletionRequests);
+adminRouter.patch('/deletion-requests/:id', ctrl.updateAccountDeletionRequest);
+

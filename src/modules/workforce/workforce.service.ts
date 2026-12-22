@@ -11,6 +11,14 @@ import { createNotification } from '@modules/notifications/inapp.notification.se
 import { NotificationType, UserRole, WorkerStatus, WorkerJobStatus, GigJobStatus, WalletTransactionType, WalletTransactionReason, LaborType, Prisma } from '@prisma/client';
 import { emitToWorkerRoom, emitToBookingRoom } from '@shared/socket/socket.instance';
 import { s3Service } from '@modules/upload/upload.service';
+import {
+  BARRACKPORE_LAT,
+  BARRACKPORE_LNG,
+  isBarrackporeText,
+  isNearCoord,
+  resolveIndianCoordinates,
+} from '@shared/geo/indianCities';
+import { recordAccountDeletionRequest } from '@modules/account-deletion/account-deletion.service';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import type {
@@ -59,254 +67,7 @@ export function resolveJobCoordinates(
   locationLng: number | null | undefined,
   addressText: string | null | undefined
 ): { lat: number; lng: number } {
-  const text = (addressText || '').toLowerCase();
-
-  // Bangalore / Bengaluru / Karnataka
-  if (
-    text.includes('bangalore') ||
-    text.includes('bengaluru') ||
-    text.includes('karnataka') ||
-    text.includes('bellandur') ||
-    text.includes('koramangala') ||
-    text.includes('indiranagar') ||
-    text.includes('whitefield') ||
-    text.includes('electronic city') ||
-    text.includes('hsr layout') ||
-    text.includes('marathahalli') ||
-    text.includes('benglor')
-  ) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05) ||
-      (Math.abs(locationLat - 28.6139) < 0.05 && Math.abs(locationLng - 77.2090) < 0.05)
-    ) {
-      return { lat: 12.9716, lng: 77.5946 };
-    }
-  }
-
-  // Kolkata / Howrah / West Bengal
-  if (
-    text.includes('kolkata') ||
-    text.includes('howrah') ||
-    text.includes('calcutta') ||
-    text.includes('west bengal') ||
-    text.includes('salt lake') ||
-    text.includes('new town') ||
-    text.includes('park street')
-  ) {
-    return { lat: locationLat ?? 22.5726, lng: locationLng ?? 88.3639 };
-  }
-
-  // Delhi / NCR / Gurgaon / Noida
-  if (
-    text.includes('delhi') ||
-    text.includes('noida') ||
-    text.includes('gurgaon') ||
-    text.includes('gurugram') ||
-    text.includes('ghaziabad') ||
-    text.includes('faridabad')
-  ) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 28.6139, lng: 77.2090 };
-    }
-  }
-
-  // Mumbai / Thane / Navi Mumbai
-  if (text.includes('mumbai') || text.includes('thane') || text.includes('navi mumbai')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 19.0760, lng: 72.8777 };
-    }
-  }
-
-  // Hyderabad
-  if (text.includes('hyderabad') || text.includes('secunderabad')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 17.3850, lng: 78.4867 };
-    }
-  }
-
-  // Chennai
-  if (text.includes('chennai') || text.includes('madras')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 13.0827, lng: 80.2707 };
-    }
-  }
-
-  // Pune
-  if (text.includes('pune')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 18.5204, lng: 73.8567 };
-    }
-  }
-
-  // Ahmedabad / Gujarat
-  if (text.includes('ahmedabad') || text.includes('gujarat') || text.includes('gandhinagar')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 23.0225, lng: 72.5714 };
-    }
-  }
-
-  // Jaipur / Rajasthan
-  if (text.includes('jaipur') || text.includes('rajasthan')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 26.9124, lng: 75.7873 };
-    }
-  }
-
-  // Lucknow / Kanpur / Uttar Pradesh
-  if (text.includes('lucknow') || text.includes('kanpur') || text.includes('uttar pradesh') || text.includes('up')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 26.8467, lng: 80.9462 };
-    }
-  }
-
-  // Chandigarh / Punjab / Haryana
-  if (text.includes('chandigarh') || text.includes('punjab') || text.includes('haryana') || text.includes('ludhiana')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 30.7333, lng: 76.7794 };
-    }
-  }
-
-  // Kochi / Kerala
-  if (text.includes('kochi') || text.includes('cochin') || text.includes('kerala') || text.includes('trivandrum') || text.includes('thiruvananthapuram')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 9.9312, lng: 76.2673 };
-    }
-  }
-
-  // Indore / Bhopal / Madhya Pradesh
-  if (text.includes('indore') || text.includes('bhopal') || text.includes('madhya pradesh')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 22.7196, lng: 75.8577 };
-    }
-  }
-
-  // Patna / Bihar
-  if (text.includes('patna') || text.includes('bihar')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 25.6127, lng: 85.1442 };
-    }
-  }
-
-  // Bhubaneswar / Odisha
-  if (text.includes('bhubaneswar') || text.includes('odisha') || text.includes('orissa') || text.includes('cuttack')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 20.2961, lng: 85.8245 };
-    }
-  }
-
-  // Guwahati / Assam
-  if (text.includes('guwahati') || text.includes('assam') || text.includes('northeast')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 26.1445, lng: 91.7362 };
-    }
-  }
-
-  // Nagpur
-  if (text.includes('nagpur')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 21.1458, lng: 79.0882 };
-    }
-  }
-
-  // Visakhapatnam / Andhra Pradesh
-  if (text.includes('visakhapatnam') || text.includes('vizag') || text.includes('vijayawada') || text.includes('andhra')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 17.6868, lng: 83.2185 };
-    }
-  }
-
-  // Surat
-  if (text.includes('surat')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 21.1702, lng: 72.8311 };
-    }
-  }
-
-  // Goa
-  if (text.includes('goa') || text.includes('panaji')) {
-    if (
-      !locationLat ||
-      !locationLng ||
-      (Math.abs(locationLat - 22.5726) < 0.05 && Math.abs(locationLng - 88.3639) < 0.05)
-    ) {
-      return { lat: 15.2993, lng: 74.1240 };
-    }
-  }
-
-  return {
-    lat: locationLat ?? 22.5726,
-    lng: locationLng ?? 88.3639,
-  };
+  return resolveIndianCoordinates(locationLat, locationLng, addressText);
 }
 
 // ─────────────────────────────────────────────
@@ -814,6 +575,10 @@ export async function updatePreferences(userId: string, input: UpdatePreferences
     await redis.set(`worker:meta:${worker.id}`, JSON.stringify(mergedMeta), 'EX', 86400 * 30);
   } catch (_) {}
 
+  import('@modules/talent/talent-sync.service')
+    .then((m) => m.syncWorkerToTalentProfile(worker.id))
+    .catch(() => {});
+
   return getMe(userId);
 }
 
@@ -858,6 +623,10 @@ export async function uploadDocuments(userId: string, input: UploadDocumentsInpu
       data: workerUpdateData,
     }).catch((err: any) => logger.warn('[Workforce] Failed to sync worker KYC document fields:', err));
   }
+
+  import('@modules/talent/talent-sync.service')
+    .then((m) => m.syncWorkerToTalentProfile(worker.id))
+    .catch(() => {});
 
   return { success: true, message: 'Documents uploaded successfully for verification.' };
 }
@@ -1057,11 +826,41 @@ export function isJobExpiredOrPast(params: {
 }
 
 export async function getAvailableJobs(userId: string, query: AvailableJobsQuery) {
-  const worker = await prisma.worker.findUnique({
-    where: { userId },
-    select: { id: true, currentLat: true, currentLng: true, preferredTypes: true, maxWeightKg: true, status: true, isDocVerified: true },
-  });
+  const [worker, savedAddr] = await Promise.all([
+    prisma.worker.findUnique({
+      where: { userId },
+      select: {
+        id: true,
+        currentLat: true,
+        currentLng: true,
+        preferredTypes: true,
+        preferredDistance: true,
+        maxWeightKg: true,
+        status: true,
+        isDocVerified: true,
+      },
+    }),
+    prisma.savedAddress.findFirst({
+      where: { userId },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'desc' }],
+      select: { city: true, state: true, addressLine1: true, latitude: true, longitude: true },
+    }),
+  ]);
   if (!worker) throw AppError.notFound('Worker not found');
+
+  const savedCtx = savedAddr ? `${savedAddr.addressLine1} ${savedAddr.city} ${savedAddr.state}` : '';
+  let workerLat = worker.currentLat;
+  let workerLng = worker.currentLng;
+  if (
+    savedAddr &&
+    (workerLat == null ||
+      workerLng == null ||
+      (isNearCoord(workerLat, workerLng, BARRACKPORE_LAT, BARRACKPORE_LNG) && !isBarrackporeText(savedCtx)))
+  ) {
+    const resolvedWorkerCoords = resolveIndianCoordinates(savedAddr.latitude, savedAddr.longitude, savedCtx);
+    workerLat = resolvedWorkerCoords.lat;
+    workerLng = resolvedWorkerCoords.lng;
+  }
 
   const { page, limit, laborType, sortBy, minPayout, maxDistance, category, search, city, state } = query as any;
   const skip = (page - 1) * limit;
@@ -1153,9 +952,10 @@ export async function getAvailableJobs(userId: string, query: AvailableJobsQuery
       return true;
     })
     .map(g => {
+      const resolved = resolveJobCoordinates(g.locationLat, g.locationLng, g.locationAddress || g.description);
       const distanceKm =
-        worker.currentLat != null && worker.currentLng != null
-          ? Math.round(haversineKm(worker.currentLat, worker.currentLng, g.locationLat, g.locationLng) * 10) / 10
+        workerLat != null && workerLng != null
+          ? Math.round(haversineKm(workerLat, workerLng, resolved.lat, resolved.lng) * 10) / 10
           : null;
       const acceptedCount = g.assignments.length;
       const totalSlots = g.workersNeeded ?? 1;
@@ -1163,8 +963,8 @@ export async function getAvailableJobs(userId: string, query: AvailableJobsQuery
       return {
         id:             g.id,
         bookingNumber:  g.jobNumber,
-        pickupLat:      g.locationLat,
-        pickupLng:      g.locationLng,
+        pickupLat:      resolved.lat,
+        pickupLng:      resolved.lng,
         pickupAddress:  g.locationAddress,
         dropAddress:    'N/A', // Gigs usually don't have a dropoff
         laborType:      g.gigCategory || g.gigType,
@@ -1272,14 +1072,14 @@ export async function getAvailableJobs(userId: string, query: AvailableJobsQuery
       return true;
     })
     .map((wa) => {
-      const lat = wa.latitude ?? 28.6139;
-      const lng = wa.longitude ?? 77.2090;
-      const distanceKm =
-        worker.currentLat != null && worker.currentLng != null
-          ? Math.round(haversineKm(worker.currentLat, worker.currentLng, lat, lng) * 10) / 10
-          : null;
-
       const address = wa.location ? `${wa.location}, ${wa.city}` : wa.city;
+      const resolved = resolveJobCoordinates(wa.latitude, wa.longitude, `${address} ${wa.message || ''}`);
+      const lat = resolved.lat;
+      const lng = resolved.lng;
+      const distanceKm =
+        workerLat != null && workerLng != null
+          ? Math.round(haversineKm(workerLat, workerLng, lat, lng) * 10) / 10
+          : null;
       const isUrgent = Boolean(wa.timing && wa.timing.toLowerCase().includes('urgent'));
 
       return {
@@ -1329,16 +1129,31 @@ export async function getAvailableJobs(userId: string, query: AvailableJobsQuery
     }
   }
 
-  // Apply maxDistance filter after haversine
-  if (maxDistance != null && worker.currentLat != null) {
+  // Enforce local radius isolation unless the caller explicitly queries All India / specific city or state
+  const isExplicitPanIndia =
+    (typeof city === 'string' && city.trim().toLowerCase() === 'all') ||
+    (typeof state === 'string' && state.trim().toLowerCase() === 'all') ||
+    (maxDistance != null && Number(maxDistance) >= 1000);
+  const hasLocationStringFilter =
+    (typeof city === 'string' && city.trim().length > 0 && city.trim().toLowerCase() !== 'all') ||
+    (typeof state === 'string' && state.trim().length > 0 && state.trim().toLowerCase() !== 'all');
+
+  if (!isExplicitPanIndia && !hasLocationStringFilter && workerLat != null && workerLng != null) {
+    const parsedMax = maxDistance != null ? Number(maxDistance) : NaN;
+    const activeRadiusKm =
+      !isNaN(parsedMax) && parsedMax > 0
+        ? parsedMax
+        : Math.max(worker.preferredDistance && worker.preferredDistance > 0 ? worker.preferredDistance : 25, 50);
+    openBookings = openBookings.filter((b) => b.distanceKm != null && b.distanceKm <= activeRadiusKm);
+  } else if (maxDistance != null && workerLat != null) {
     const numMaxDist = Number(maxDistance);
-    if (!isNaN(numMaxDist)) {
-      openBookings = openBookings.filter(b => b.distanceKm == null || b.distanceKm <= numMaxDist);
+    if (!isNaN(numMaxDist) && numMaxDist < 1000) {
+      openBookings = openBookings.filter((b) => b.distanceKm == null || b.distanceKm <= numMaxDist);
     }
   }
 
   // Sort: by distance if coordinates available, payout if selected, else recent by default
-  if (sortBy === 'distance' && worker.currentLat != null) {
+  if (sortBy === 'distance' && workerLat != null) {
     openBookings.sort((a, b) => (a.distanceKm ?? 999) - (b.distanceKm ?? 999));
   } else if (sortBy === 'payout') {
     openBookings.sort((a, b) => b.payoutAmount - a.payoutAmount);
@@ -3089,17 +2904,30 @@ export async function updateSettings(userId: string, input: UpdateSettingsInput)
   return getMe(userId);
 }
 
-export async function deleteAccount(userId: string) {
-  const worker = await prisma.worker.findUnique({ where: { userId }, select: { id: true } });
+export async function deleteAccount(userId: string, reason?: string) {
+  const [worker, user] = await Promise.all([
+    prisma.worker.findUnique({ where: { userId }, select: { id: true } }),
+    prisma.user.findUnique({ where: { id: userId }, select: { phone: true, email: true } }),
+  ]);
   if (!worker) throw AppError.notFound('Worker not found');
 
-  // Soft delete both User and Worker
-  await prisma.$transaction([
-    prisma.user.update({ where: { id: userId }, data: { isActive: false } }),
-    prisma.worker.update({ where: { id: worker.id }, data: { isActive: false, status: 'OFFLINE' } }),
-  ]);
+  const reqRecord = await recordAccountDeletionRequest(
+    {
+      phone: user?.phone ?? undefined,
+      email: user?.email ?? undefined,
+      reason,
+      source: 'WORKFORCE_APP',
+    },
+    userId,
+  );
 
-  return { deleted: true };
+  // Keep account active until a company admin approves the deletion request.
+  return {
+    deleted: false,
+    pendingApproval: true,
+    status: reqRecord.status,
+    requestId: reqRecord.id,
+  };
 }
 
 // ─────────────────────────────────────────────

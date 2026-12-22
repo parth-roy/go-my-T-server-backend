@@ -21,8 +21,8 @@ export const addAddressSchema = z.object({
   city: z.string().min(2).max(100),
   state: z.string().min(2).max(100),
   pincode: z.string().regex(/^\d{6}$/, 'Pincode must be exactly 6 digits'),
-  latitude: z.number().min(-90).max(90),
-  longitude: z.number().min(-180).max(180),
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
   isDefault: z.boolean().default(false),
 });
 
@@ -57,4 +57,12 @@ export type UpdateTeamMemberInput = z.infer<typeof updateTeamMemberSchema>;
 
 export const updateFcmTokenSchema = z.object({
   fcmToken: z.string().min(10, 'Invalid FCM token'),
+});
+
+export const deleteMyAccountSchema = z.object({
+  reason: z.string().trim().max(1000).optional(),
+  source: z
+    .enum(['CUSTOMER_APP', 'DRIVER_APP', 'WORKFORCE_APP', 'WEB_DELETE_PAGE'])
+    .optional()
+    .default('CUSTOMER_APP'),
 });

@@ -741,3 +741,28 @@ export const exportDriverBids = async (_req: Request, res: Response, next: NextF
   } catch (e) { next(e); }
 };
 
+export const listAccountDeletionRequests = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const page = req.query.page ? Number(req.query.page) : 1;
+    const limit = req.query.limit ? Number(req.query.limit) : 30;
+    const status = typeof req.query.status === 'string' ? req.query.status : undefined;
+    const source = typeof req.query.source === 'string' ? req.query.source : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    ok(res, await adminService.getAccountDeletionRequests({ page, limit, status, source, search }));
+  } catch (e) { next(e); }
+};
+
+export const updateAccountDeletionRequest = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { status, adminNotes, reactivateUser } = req.body ?? {};
+    ok(
+      res,
+      await adminService.updateAccountDeletionRequest(p(req.params.id), {
+        status,
+        adminNotes,
+        reactivateUser: Boolean(reactivateUser),
+      }),
+    );
+  } catch (e) { next(e); }
+};
+
