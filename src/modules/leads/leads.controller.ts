@@ -3,6 +3,7 @@ import { prisma } from '@shared/db/prisma';
 import { AppError } from '@shared/errors/AppError';
 import { appendToSheet, appendToGMTSheet } from '@shared/services/googleSheets.service';
 import { s3Service, UploadFolder } from '../upload/upload.service';
+import { maskPhone, maskShipperName, maskVehicleNumber, scrubFreeText } from '@shared/utils/piiMask';
 
 export const createLead = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -588,7 +589,10 @@ export const getDriverWhatsAppLeads = async (req: Request, res: Response, next: 
       prisma.whatsAppInquiry.count({ where }),
     ]);
 
-    // Format fields for direct 100% compatibility with Driver App LoadItem.fromMap
+    const isAuthenticatedPartner = Boolean(
+      req.user && ['DRIVER', 'FLEET_OWNER', 'ADMIN', 'MIDDLEMAN'].includes(String(req.user.role))
+    );
+
     const formatted = items.map((item) => {
       const rawPickup = (item.pickupCity || item.city || '').trim();
       const rawDrop = (item.dropCity || '').trim();
@@ -675,27 +679,31 @@ export const getDriverWhatsAppLeads = async (req: Request, res: Response, next: 
         dropoffDistrict: item.dropCity || 'Local Area',
         dropState: 'N/A',
         dropoffState: 'N/A',
-        estimatedDistance: 18.5,
-        distanceKm: 18.5,
-        estimatedDistanceKm: 18.5,
-        vehicleType: item.vehicleType || 'Tata Ace',
-        truckType: item.vehicleType || 'Tata Ace',
+        estimatedDistance: null,
+        distanceKm: null,
+        estimatedDistanceKm: null,
+        vehicleType: item.vehicleType || 'Commercial Truck',
+        truckType: item.vehicleType || 'Commercial Truck',
         goodsType: item.goodsType || 'General Cargo',
-        goodsWeightKg: 1000,
-        weightKg: 1000,
-        totalFare: 2500,
-        price: 2500,
-        customerBudget: 2500,
-        quotedAmount: 2500,
-        grandTotal: 2500,
+        goodsWeightKg: null,
+        weightKg: null,
+        totalFare: null,
+        price: null,
+        customerBudget: null,
+        quotedAmount: null,
+        grandTotal: null,
         status: item.status,
         brokerStatus: item.status,
-        customerName: item.name,
-        customerPhone: item.phone,
-        receiverPhone: item.phone,
-        notes: item.query || item.notes || `WhatsApp Direct Lead: ${item.intent}`,
+        customerName: isAuthenticatedPartner ? item.name : maskShipperName(item.name, item.companyName),
+        customerPhone: isAuthenticatedPartner ? item.phone : maskPhone(item.phone),
+        receiverPhone: isAuthenticatedPartner ? item.phone : maskPhone(item.phone),
+        notes: isAuthenticatedPartner
+          ? (item.query || item.notes || `WhatsApp Direct Lead: ${item.intent}`)
+          : scrubFreeText(item.query || item.notes || `Verified freight inquiry: ${item.intent}`),
         handlingInstructions: item.goodsType ? `Cargo: ${item.goodsType}` : undefined,
-        specialInstructions: item.query || item.notes || undefined,
+        specialInstructions: isAuthenticatedPartner
+          ? (item.query || item.notes || undefined)
+          : (item.query || item.notes ? scrubFreeText(item.query || item.notes) : undefined),
         pickupTime: parsedPickupTime,
         isUrgent: parsedPickupTime.toLowerCase().includes('immediate') || parsedPickupTime.toLowerCase().includes('urgent'),
         hasLoadingService: false,
@@ -703,11 +711,12 @@ export const getDriverWhatsAppLeads = async (req: Request, res: Response, next: 
         createdAt: item.createdAt.toISOString(),
         intent: item.intent,
         inquiryNumber: item.inquiryNumber,
-        assignedDriverId: item.assignedDriverId,
-        companyName: item.companyName,
+        assignedDriverId: isAuthenticatedPartner ? item.assignedDriverId : null,
+        companyName: isAuthenticatedPartner ? item.companyName : null,
         monthlyRequirement: item.monthlyRequirement,
-        vehicleNumber: item.vehicleNumber,
-        sourceUrl: item.sourceUrl,
+        vehicleNumber: isAuthenticatedPartner ? item.vehicleNumber : maskVehicleNumber(item.vehicleNumber),
+        sourceUrl: isAuthenticatedPartner ? item.sourceUrl : null,
+        isMasked: !isAuthenticatedPartner,
       };
     });
 
@@ -738,9 +747,38 @@ export const getWhatsAppInquiryById = async (req: Request, res: Response, next: 
       return next(AppError.notFound('WhatsApp lead not found'));
     }
 
+    const isAuthenticatedPartner = Boolean(
+      req.user && ['DRIVER', 'FLEET_OWNER', 'ADMIN', 'MIDDLEMAN'].includes(String(req.user.role))
+    );
+
+    const safeData = isAuthenticatedPartner
+      ? inquiry
+      : {
+          id: inquiry.id,
+          inquiryNumber: inquiry.inquiryNumber,
+          intent: inquiry.intent,
+          name: maskShipperName(inquiry.name, inquiry.companyName),
+          phone: maskPhone(inquiry.phone),
+          email: null,
+          pickupCity: inquiry.pickupCity || inquiry.city,
+          dropCity: inquiry.dropCity,
+          vehicleType: inquiry.vehicleType,
+          goodsType: inquiry.goodsType,
+          city: inquiry.city,
+          vehicleNumber: maskVehicleNumber(inquiry.vehicleNumber),
+          companyName: null,
+          monthlyRequirement: inquiry.monthlyRequirement,
+          bookingNumber: inquiry.bookingNumber,
+          query: scrubFreeText(inquiry.query),
+          status: inquiry.status,
+          notes: scrubFreeText(inquiry.notes),
+          createdAt: inquiry.createdAt,
+          isMasked: true,
+        };
+
     res.status(200).json({
       success: true,
-      data: inquiry,
+      data: safeData,
     });
   } catch (error) {
     next(error);

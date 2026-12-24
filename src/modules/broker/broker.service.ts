@@ -457,6 +457,9 @@ export async function listBrokerLoads(query: BrokerLoadsQuery, brokerId?: string
     }
     return {
       ...l,
+      loadingOtp: isAdmin ? l.loadingOtp : undefined,
+      loadingOtpExpiry: isAdmin ? l.loadingOtpExpiry : undefined,
+      advancePaymentRef: isAdmin ? l.advancePaymentRef : undefined,
       pickupTime,
     };
   });
