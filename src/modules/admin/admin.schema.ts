@@ -227,9 +227,40 @@ export type DriverStatusOverrideInput = z.infer<typeof driverStatusOverrideSchem
 
 export const VerifyWorkerDocumentSchema = z.object({
   approve: z.boolean(),
-  aadhaarNumber: z.string().optional(),
-  panNumber: z.string().optional(),
+  aadhaarNumber: z.string().trim().optional(),
+  panNumber: z.string().trim().optional(),
   reason: z.string().optional(),
+  rejectReason: z.string().optional(),
+}).superRefine((data, ctx) => {
+  if (!data.approve) return;
+
+  const aadhaar = data.aadhaarNumber?.trim() || '';
+  const pan = data.panNumber?.trim().toUpperCase() || '';
+
+  if (!aadhaar && !pan) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Provide at least Aadhaar number (12 digits) or PAN number (10 alphanumeric) to verify.',
+      path: ['aadhaarNumber'],
+    });
+    return;
+  }
+
+  if (aadhaar && !/^\d{12}$/.test(aadhaar)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Aadhaar number must be 12 digits.',
+      path: ['aadhaarNumber'],
+    });
+  }
+
+  if (pan && !/^[A-Z0-9]{10}$/.test(pan)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'PAN number must be 10 alphanumeric characters.',
+      path: ['panNumber'],
+    });
+  }
 });
 export type VerifyWorkerDocumentInput = z.infer<typeof VerifyWorkerDocumentSchema>;
 

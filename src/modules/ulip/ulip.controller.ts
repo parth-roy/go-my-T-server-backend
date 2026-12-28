@@ -511,13 +511,13 @@ export async function digilockerStatus(req: Request, res: Response, next: NextFu
     return sendSuccess(res, {
       isDocVerified: worker.isDocVerified,
       aadhaar: {
-        status: worker.aadhaarVerifStatus,
+        status: worker.isDocVerified ? 'VERIFIED' : worker.aadhaarVerifStatus,
         verifiedAt: worker.aadhaarVerifiedAt,
         maskedUid: worker.aadhaarNumber,
         hasDocument: !!worker.aadhaarUrl,
       },
       pan: {
-        status: worker.panVerifStatus,
+        status: worker.isDocVerified ? 'VERIFIED' : worker.panVerifStatus,
         verifiedAt: worker.panVerifiedAt,
         panNumber: worker.panNumber,
         hasDocument: !!worker.panUrl,

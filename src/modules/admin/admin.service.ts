@@ -3043,36 +3043,59 @@ export async function rejectGigLead(leadId: string, reason?: string) {
   return { success: true, leadId: cleanLeadId, status: LeadStatus.REJECTED };
 }
 
-export async function verifyWorkerDocuments(workerId: string, input: any) {
+export async function verifyWorkerDocuments(
+  workerId: string,
+  input: {
+    approve: boolean;
+    aadhaarNumber?: string;
+    panNumber?: string;
+    rejectReason?: string;
+    reason?: string;
+  },
+) {
   const worker = await prisma.worker.findUnique({ where: { id: workerId } });
   if (!worker) throw AppError.notFound('Worker not found');
 
   if (input.approve) {
+    const aadhaarNumber = input.aadhaarNumber?.trim() || undefined;
+    const panNumber = input.panNumber?.trim().toUpperCase() || undefined;
+    if (!aadhaarNumber && !panNumber) {
+      throw AppError.badRequest('Either Aadhaar number or PAN number is required to verify a worker');
+    }
+
     const now = new Date();
-    // Update worker status and insert extracted data
+    // Mark worker documents verified and only persist the credentials provided by admin
     await prisma.worker.update({
       where: { id: workerId },
       data: {
         isDocVerified: true,
-        aadhaarNumber: input.aadhaarNumber,
-        aadhaarVerifStatus: 'VERIFIED',
-        aadhaarVerifiedAt: now,
-        panNumber: input.panNumber,
-        panVerifStatus: 'VERIFIED',
-        panVerifiedAt: now,
+        ...(aadhaarNumber
+          ? {
+              aadhaarNumber,
+              aadhaarVerifStatus: 'VERIFIED',
+              aadhaarVerifiedAt: now,
+            }
+          : {}),
+        ...(panNumber
+          ? {
+              panNumber,
+              panVerifStatus: 'VERIFIED',
+              panVerifiedAt: now,
+            }
+          : {}),
       },
     });
 
-    // Mark documents as verified
+    // Mark documents as verified and clear any previous rejection reason
     await prisma.workerDocument.updateMany({
       where: { workerId },
-      data: { status: 'VERIFIED', verifiedAt: now },
+      data: { status: 'VERIFIED', verifiedAt: now, rejectedReason: null },
     });
   } else {
     // Reject documents
     await prisma.workerDocument.updateMany({
       where: { workerId, status: 'PENDING' },
-      data: { status: 'REJECTED', rejectedReason: input.rejectReason },
+      data: { status: 'REJECTED', rejectedReason: input.rejectReason ?? input.reason },
     });
   }
 
