@@ -118,6 +118,9 @@ export const suspendWorker = async (req: Request, res: Response, next: NextFunct
       where: { id },
       data: { isActive: !!isActive },
     });
+    import('@modules/booking-reminder/mmt-worker-matcher')
+      .then((m) => m.invalidateVerifiedWorkersCache())
+      .catch(() => {});
     sendSuccess(res, updated);
   } catch (err) { next(err); }
 };
@@ -138,6 +141,10 @@ export const revokeVerification = async (req: Request, res: Response, next: Next
       where: { workerId: id },
       data: { status: 'PENDING' },
     });
+
+    import('@modules/booking-reminder/mmt-worker-matcher')
+      .then((m) => m.invalidateVerifiedWorkersCache())
+      .catch(() => {});
 
     sendSuccess(res, updated);
   } catch (err) { next(err); }

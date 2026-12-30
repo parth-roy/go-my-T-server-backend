@@ -5,6 +5,8 @@ import { appendToSheet, appendToGMTSheet } from '@shared/services/googleSheets.s
 import { s3Service, UploadFolder } from '../upload/upload.service';
 import { maskPhone, maskShipperName, maskVehicleNumber, scrubFreeText } from '@shared/utils/piiMask';
 import { enqueueBookingReminder } from '@modules/booking-reminder/booking-reminder.service';
+import { enqueueMmtBookingReminder } from '@modules/booking-reminder/mmt-reminder.service';
+import { resolveMmtCityCoordsStrict } from '@modules/booking-reminder/mmt-lead-parser';
 
 export const createLead = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -325,7 +327,11 @@ export const logWhatsAppMessage = async (req: Request, res: Response, next: Next
     } = req.body;
 
     const inquiryNumber = `WF-${Math.floor(100000 + Math.random() * 900000)}`;
-    const coords = getCoordinatesForCity(`${city || ''} ${location || ''} ${message || ''}`);
+    const strictCoords = resolveMmtCityCoordsStrict(city, location);
+    const coords = {
+      lat: strictCoords.lat,
+      lng: strictCoords.lng,
+    };
 
     // Estimate realistic payout amount based on requested service
     let estimatedPayout = 500.0;
@@ -385,20 +391,43 @@ export const logWhatsAppMessage = async (req: Request, res: Response, next: Next
       console.error('[leads.controller] Workforce lead dual-save warning:', dualErr);
     }
 
-    // 3. Fire-and-forget to Google Sheets
-    appendToSheet('WhatsApp_Messages', {
+    // 3. Route booking intents (HIRE / BULK / ITI_HIRE) through verified-worker matcher + Calendar/Tasks reminder.
+    // Non-booking intents (JOIN / ITI_JOB_APPLY / SUPPORT / ITI_BENCHMARK) append raw row only.
+    const isTestReminder = String(req.headers['x-test-reminder'] || '').toLowerCase() === 'true';
+    const reminderResult = await enqueueMmtBookingReminder({
       inquiryNumber,
-      name:      name      || '',
-      phone:     phone     || '',
-      city:      city      || '',
-      intent:    intent    || '',
-      service:   service   || '',
-      location:  location  || '',
-      timing:    timing    || '',
-      count:     count     || '',
-      message:   message   || '',
-      sourceUrl: sourceUrl || '',
-    }).catch((err: any) => console.error('[leads.controller] Sheet append error:', err));
+      intent: String(intent || 'HIRE'),
+      name: String(name || 'Anonymous'),
+      phone: String(phone || ''),
+      city: city ? String(city) : '',
+      service: service ? String(service) : null,
+      location: location ? String(location) : null,
+      timing: timing ? String(timing) : null,
+      count: count ? String(count) : null,
+      message: message ? String(message) : null,
+      sourceUrl: sourceUrl ? String(sourceUrl) : null,
+      payoutAmount: Number(payoutAmount) || estimatedPayout,
+      workersNeeded: parsedWorkersNeeded,
+      createdAt: inquiry.createdAt,
+      isTestReminder,
+    });
+
+    if (!reminderResult.queued) {
+      appendToSheet('WhatsApp_Messages', {
+        inquiryNumber,
+        name:      name      || '',
+        phone:     phone     || '',
+        city:      city      || '',
+        intent:    intent    || '',
+        service:   service   || '',
+        location:  location  || '',
+        timing:    timing    || '',
+        count:     count     || '',
+        message:   message   || '',
+        sourceUrl: sourceUrl || '',
+        matchStatus: 'SKIPPED (NON_BOOKING)',
+      }).catch((err: any) => console.error('[leads.controller] Sheet append error:', err));
+    }
 
     // Respond with structured data
     res.status(200).json({

@@ -12,25 +12,44 @@ type MetroMitraSheetName =
   | 'Onboarding_Submissions'
   | 'WhatsApp_Messages';
 
-export async function appendToSheet(sheet: MetroMitraSheetName, rowData: Record<string, any>): Promise<void> {
+export async function appendToSheet(
+  sheet: MetroMitraSheetName,
+  rowData: Record<string, any>,
+  options?: { throwOnError?: boolean },
+): Promise<void> {
   const SHEETS_WEBHOOK_URL = process.env.GOOGLE_SHEETS_WEBHOOK_URL;
+  const WEBHOOK_SECRET = process.env.MMT_REMINDER_WEBHOOK_SECRET;
 
   if (!SHEETS_WEBHOOK_URL) {
     logger.warn('[GoogleSheets/MetroMitra] GOOGLE_SHEETS_WEBHOOK_URL not set, skipping sheet append');
+    if (options?.throwOnError) {
+      throw new Error('GOOGLE_SHEETS_WEBHOOK_URL is not configured');
+    }
     return;
   }
 
-  const payload = { sheet, timestamp: new Date().toISOString(), ...rowData };
-  logger.info(`[GoogleSheets/MetroMitra] Sending to sheet "${sheet}": ${JSON.stringify(payload).slice(0, 300)}`);
+  const payload = {
+    sheet,
+    timestamp: new Date().toISOString(),
+    ...(WEBHOOK_SECRET ? { secret: WEBHOOK_SECRET } : {}),
+    ...rowData,
+  };
+  logger.info(`[GoogleSheets/MetroMitra] Sending to sheet "${sheet}" (inquiry: ${rowData.inquiryNumber || rowData.id || 'n/a'})`);
 
   try {
-    await axios.post(SHEETS_WEBHOOK_URL, payload, {
-      timeout: 8000,
-      headers: { 'Content-Type': 'application/json' },
+    const res = await axios.post(SHEETS_WEBHOOK_URL, payload, {
+      timeout: 12000,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     });
+    if (res.data && typeof res.data === 'object' && res.data.success === false) {
+      throw new Error(res.data.error || 'Apps Script returned success: false');
+    }
     logger.info(`[GoogleSheets/MetroMitra] ✅ Successfully appended to sheet: ${sheet}`);
   } catch (err: any) {
     logger.error(`[GoogleSheets/MetroMitra] ❌ Failed to append to ${sheet}: ${err.message}`);
+    if (options?.throwOnError) {
+      throw err;
+    }
   }
 }
 

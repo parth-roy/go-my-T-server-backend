@@ -3107,6 +3107,10 @@ export async function verifyWorkerDocuments(
     .then((m) => m.syncWorkerToTalentProfile(workerId))
     .catch(() => {});
 
+  import('@modules/booking-reminder/mmt-worker-matcher')
+    .then((m) => m.invalidateVerifiedWorkersCache())
+    .catch(() => {});
+
   return { success: true };
 }
 

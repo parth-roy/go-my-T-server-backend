@@ -127,6 +127,15 @@ const envSchema = z.object({
   GMT_BOOKING_ALERT_EMAILS: z.string().optional(),
   GMT_REMINDER_WEBHOOK_SECRET: z.string().optional(),
 
+  // ── MMT (MetroMitra) Booking Reminder & Verified Worker Matching ──
+  MMT_REMINDER_ENABLED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  MMT_REMINDER_EMAIL_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  MMT_REMINDER_INCLUDE_TIER3: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  MMT_REMINDER_ITI_APPLICANT_BACKUP: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  MMT_REMINDER_DEDUP_HOURS: numStr('6'),
+  MMT_REMINDER_MATCH_LIMIT: numStr('10'),
+  MMT_REMINDER_WEBHOOK_SECRET: z.string().optional(),
+
   // ── Outbound payment safety controls ─────────────────────────────
   // Fail closed until RazorpayX access and the payout flows are certified.
   // Standard inbound Razorpay collections are not controlled by these flags.
