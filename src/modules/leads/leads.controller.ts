@@ -4,6 +4,7 @@ import { AppError } from '@shared/errors/AppError';
 import { appendToSheet, appendToGMTSheet } from '@shared/services/googleSheets.service';
 import { s3Service, UploadFolder } from '../upload/upload.service';
 import { maskPhone, maskShipperName, maskVehicleNumber, scrubFreeText } from '@shared/utils/piiMask';
+import { enqueueBookingReminder } from '@modules/booking-reminder/booking-reminder.service';
 
 export const createLead = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -507,8 +508,8 @@ export const logGMTWhatsAppMessage = async (req: Request, res: Response, next: N
       console.error('[leads.controller] Lead dual-save non-fatal warning:', dualErr);
     }
 
-    // 3. Fire-and-forget to GoMyTruck WhatsApp_Enquiries sheet
-    appendToGMTSheet('WhatsApp_Enquiries', {
+    // 3. Booking Reminder + Verified Driver Matching pipeline (or raw Sheet append for non-booking intents)
+    const sheetRowPayload = {
       inquiryNumber,
       intent: intent || '',
       name: name || '',
@@ -525,11 +526,22 @@ export const logGMTWhatsAppMessage = async (req: Request, res: Response, next: N
       bookingNumber: inquiryNumber,
       query: query || '',
       sourceUrl: sourceUrl || '',
-      notes: notes || '',
+      notes: effectiveNotes || '',
       ...rest,
-    }).catch((sheetErr) => {
-      console.error('[leads.controller] GMT Sheets append error:', sheetErr);
-    });
+    };
+
+    enqueueBookingReminder(sheetRowPayload)
+      .then((res) => {
+        // Non-booking intents (Driver Partner, Fleet Owner, Support), test/dup skips, or disabled kill-switch
+        // still append directly to Google Sheets as before — preventing double appends on queued bookings.
+        if (!res.queued) {
+          return appendToGMTSheet('WhatsApp_Enquiries', sheetRowPayload);
+        }
+      })
+      .catch((sheetErr) => {
+        console.error('[leads.controller] GMT booking reminder/sheet error:', sheetErr);
+        appendToGMTSheet('WhatsApp_Enquiries', sheetRowPayload).catch(() => {});
+      });
 
     // Return structured response
     res.status(200).json({

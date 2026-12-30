@@ -9,6 +9,7 @@ export async function startAllWorkers() {
   // [PAUSED - ULIP DEPRECATION] const { startUlipWorker }         = await import('@shared/queue/workers/ulip.worker');
   const { startAnnouncementWorker } = await import('@shared/queue/workers/announcement.worker');
   const { startReconciliationWorker, scheduleReconciliationJob } = await import('@modules/reconciliation/reconciliation.worker');
+  const { startBookingReminderWorker } = await import('@modules/booking-reminder/booking-reminder.worker');
 
   startOtpWorker();
   startNotificationWorker();
@@ -18,6 +19,7 @@ export async function startAllWorkers() {
   // [PAUSED - ULIP DEPRECATION] startUlipWorker(); // Processes ULIP gov-API verifications in the background
   startAnnouncementWorker();
   startReconciliationWorker();
+  startBookingReminderWorker();
 
   // Schedule repeatable ETA batch (every 60 seconds)
   await scheduleEtaRecalculationJob();

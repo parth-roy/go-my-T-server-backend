@@ -118,6 +118,14 @@ const envSchema = z.object({
   GOOGLE_CLIENT_EMAIL: z.string().optional(),
   GOOGLE_PRIVATE_KEY: z.string().optional(),
 
+  // ── Booking Reminder & Verified Driver Matching (GMT / future MMT) ──
+  GMT_REMINDER_ENABLED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  GMT_REMINDER_INCLUDE_TIER3: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  GMT_REMINDER_ADD_SCHEDULED_EVENT: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  GMT_REMINDER_DEDUP_HOURS: numStr('6'),
+  GMT_BOOKING_ALERT_EMAILS: z.string().optional(),
+  GMT_REMINDER_WEBHOOK_SECRET: z.string().optional(),
+
   // ── Outbound payment safety controls ─────────────────────────────
   // Fail closed until RazorpayX access and the payout flows are certified.
   // Standard inbound Razorpay collections are not controlled by these flags.

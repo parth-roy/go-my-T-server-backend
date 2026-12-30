@@ -13,6 +13,7 @@ export const QUEUES = {
   ULIP_VERIFICATION: 'ulip-verification', // Background ULIP gov-API verification jobs
   ANNOUNCEMENT: 'announcement',
   RECONCILIATION: 'reconciliation',
+  BOOKING_REMINDER: 'booking-reminder',
 } as const;
 
 export function createQueue(name: string): Queue {
@@ -58,3 +59,4 @@ export const etaRecalcQueue        = createQueue(QUEUES.ETA_RECALC);
 export const ulipVerificationQueue = createQueue(QUEUES.ULIP_VERIFICATION);
 export const announcementQueue     = createQueue(QUEUES.ANNOUNCEMENT);
 export const reconciliationQueue    = createQueue(QUEUES.RECONCILIATION);
+export const bookingReminderQueue  = createQueue(QUEUES.BOOKING_REMINDER);

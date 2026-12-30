@@ -523,6 +523,8 @@ model Driver {
 
   @@index([status])
   @@index([status, isDocVerified, isActive])
+  @@index([isActive, isDocVerified, status, lastLocationAt])
+  @@index([currentLat, currentLng])
   @@index([licenseNumber(ops: raw("gin_trgm_ops"))], type: Gin)
   @@map("drivers")
 }
@@ -2035,6 +2037,7 @@ model WhatsAppInquiry {
 
   @@index([status])
   @@index([phone])
+  @@index([phone, pickupCity, dropCity, createdAt])
   @@index([createdAt])
   @@map("whatsapp_inquiries")
 }
@@ -3066,6 +3069,52 @@ model TalentSyncEvent {
   @@index([talentId])
   @@index([processedAt])
   @@map("talent_sync_events")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// BOOKING REMINDER & VERIFIED SUPPLY MATCH AUDIT LOG (GMT + Future MMT)
+// ─────────────────────────────────────────────────────────────────────────────
+model BookingMatchLog {
+  id                String    @id @default(uuid())
+  platform          String    @default("GMT") // GMT | MMT
+  inquiryNumber     String    @unique
+  sourceType        String    // WA_BOOK | WA_ENTERPRISE | TRUCK_QR_BOOKING
+  dedupFingerprint  String
+  isDuplicate       Boolean   @default(false)
+  duplicateOf       String?
+  urgency           String    @default("FLEXIBLE") // IMMEDIATE | UNDER_4H | TODAY | TOMORROW | SCHEDULED | FLEXIBLE
+  requiredAt        DateTime?
+  pickupCity        String?
+  pickupState       String?
+  dropCity          String?
+  dropState         String?
+  vehicleCode       String?
+  vehicleConfidence String?   // EXPLICIT | INFERRED_FROM_TEXT | FORM_DEFAULT
+  goodsType         String?
+  weightKg          Float?
+  dataQualityFlags  Json?     // string[]
+  tier1Count        Int       @default(0)
+  tier2Count        Int       @default(0)
+  tier3Count        Int       @default(0)
+  totalMatches      Int       @default(0)
+  topScore          Float?
+  matchedCandidates Json?     // Snapshot of top 10 verified matches (internal ops only)
+  matchStatus       String    @default("PENDING") // PENDING | MATCHED | ZERO_MATCH | SKIPPED | FAILED
+  emailStatus       String    @default("PENDING") // PENDING | SENT | SKIPPED | FAILED
+  sheetStatus       String    @default("PENDING") // PENDING | SENT | SKIPPED | FAILED
+  calendarStatus    String    @default("PENDING") // PENDING | SENT | SKIPPED | FAILED
+  calendarEventId   String?
+  emailSentAt       DateTime?
+  sheetSyncedAt     DateTime?
+  lastError         String?
+  processingMs      Int?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  @@index([platform, createdAt])
+  @@index([dedupFingerprint, createdAt])
+  @@index([matchStatus])
+  @@map("booking_match_logs")
 }
 
 

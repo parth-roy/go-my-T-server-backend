@@ -14,6 +14,7 @@ import { renderPosterPng, renderStickerPdf, PosterRenderPayload } from './truck-
 import { VehicleType, NotificationType } from '@prisma/client';
 import { createNotification } from '@modules/notifications/inapp.notification.service';
 import { notificationService } from '@modules/notifications/notification.service';
+import { enqueueBookingReminder } from '@modules/booking-reminder/booking-reminder.service';
 
 const API_FALLBACK_BASE = 'https://api.gomytruck.com/api/v1';
 
@@ -507,6 +508,11 @@ export async function bookViaTruckQr(
   const resolvedPickup = String(body.pickupLocation || poster.city || '').trim() || poster.city;
   const resolvedDrop = String(body.dropLocation || '').trim() || null;
 
+  const qrNotes = [
+    `Direct Truck QR Booking (${poster.truckCode} - ${poster.driverName})`,
+    body.notes || '',
+  ].filter(Boolean).join(' | ');
+
   await prisma.whatsAppInquiry.create({
     data: {
       inquiryNumber: qrBookingNumber,
@@ -522,13 +528,31 @@ export async function bookViaTruckQr(
       bookingNumber: qrBookingNumber,
       sourceUrl: poster.qrTargetUrl,
       status: 'AVAILABLE',
-      notes: [
-        `Direct Truck QR Booking (${poster.truckCode} - ${poster.driverName})`,
-        body.notes || '',
-      ].filter(Boolean).join(' | '),
+      notes: qrNotes,
     },
   }).catch((err) => {
     logger.warn(`[TruckPoster] WhatsAppInquiry dual-save failed: ${err?.message}`);
+  });
+
+  // Trigger Booking Reminder + Verified Driver Matching (pinning QR truck owner as Slot #1 if verified)
+  enqueueBookingReminder({
+    inquiryNumber: qrBookingNumber,
+    intent: 'TRUCK_QR_BOOKING',
+    name: String(body.customerName || 'Shipper').trim(),
+    phone: cleanCustomerPhone,
+    pickupCity: resolvedPickup,
+    dropCity: resolvedDrop,
+    vehicleType: poster.vehicleLabel,
+    goodsType: body.goodsType ? String(body.goodsType).trim() : 'General Cargo',
+    city: poster.city,
+    vehicleNumber: poster.vehicleNumber,
+    bookingNumber: qrBookingNumber,
+    sourceUrl: poster.qrTargetUrl,
+    notes: qrNotes,
+    preferredDriverId: poster.driverId || null,
+    truckCode: poster.truckCode,
+  }).catch((err) => {
+    logger.warn(`[TruckPoster] Booking reminder enqueue warning: ${err?.message}`);
   });
 
   // Notify the truck owner / driver directly in Driver App (In-App + FCM Push) if registered

@@ -46,24 +46,40 @@ type GmtSheetName =
   | 'Agent_Load_Quotes'
   | 'WhatsApp_Enquiries';
 
-export async function appendToGMTSheet(sheet: GmtSheetName, rowData: Record<string, any>): Promise<void> {
+export async function appendToGMTSheet(
+  sheet: GmtSheetName,
+  rowData: Record<string, any>,
+  options?: { throwOnError?: boolean },
+): Promise<void> {
   const GMT_WEBHOOK_URL = process.env.GMT_SHEETS_WEBHOOK_URL;
+  const WEBHOOK_SECRET = process.env.GMT_REMINDER_WEBHOOK_SECRET;
 
   if (!GMT_WEBHOOK_URL) {
     logger.warn('[GoogleSheets/GMT] GMT_SHEETS_WEBHOOK_URL not set, skipping sheet append');
     return;
   }
 
-  const payload = { sheet, timestamp: new Date().toISOString(), ...rowData };
-  logger.info(`[GoogleSheets/GMT] Sending to sheet "${sheet}": ${JSON.stringify(payload).slice(0, 300)}`);
+  const payload = {
+    sheet,
+    timestamp: new Date().toISOString(),
+    ...(WEBHOOK_SECRET ? { secret: WEBHOOK_SECRET } : {}),
+    ...rowData,
+  };
+  logger.info(`[GoogleSheets/GMT] Sending to sheet "${sheet}" (inquiry: ${rowData.inquiryNumber || rowData.id || 'n/a'})`);
 
   try {
-    await axios.post(GMT_WEBHOOK_URL, payload, {
-      timeout: 8000,
-      headers: { 'Content-Type': 'application/json' },
+    const res = await axios.post(GMT_WEBHOOK_URL, payload, {
+      timeout: 12000,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     });
+    if (res.data && typeof res.data === 'object' && res.data.success === false) {
+      throw new Error(res.data.error || 'Apps Script returned success: false');
+    }
     logger.info(`[GoogleSheets/GMT] ✅ Successfully appended to sheet: ${sheet}`);
   } catch (err: any) {
     logger.error(`[GoogleSheets/GMT] ❌ Failed to append to ${sheet}: ${err.message}`);
+    if (options?.throwOnError) {
+      throw err;
+    }
   }
 }

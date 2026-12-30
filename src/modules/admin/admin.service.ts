@@ -19,6 +19,7 @@ import type {
 } from './admin.schema';
 import { cancelBookingBySystem, assertTransition, assignDriverToBooking } from '../booking/booking.service';
 import { s3Service } from '@modules/upload/upload.service';
+import { invalidateVerifiedDriversCache } from '@modules/booking-reminder/gmt-driver-matcher';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS
@@ -2039,6 +2040,9 @@ export async function setDriverDocVerified(driverId: string, input: DocVerifiedI
       NotificationType.SYSTEM,
     );
   }
+
+  // Immediately reflect newly approved/revoked driver in Booking Reminder matching pool
+  invalidateVerifiedDriversCache().catch(() => {});
 
   return { success: true, driverId, isDocVerified: input.isDocVerified };
 }
