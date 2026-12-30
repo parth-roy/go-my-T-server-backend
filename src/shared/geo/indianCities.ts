@@ -23,6 +23,9 @@ const INDIAN_CITY_COORDS: CityCoordEntry[] = [
   { lat: 12.9141, lng: 74.8560, aliases: ['mangaluru', 'mangalore'] },
   { lat: 15.3647, lng: 75.1240, aliases: ['hubli', 'hubballi', 'dharwad'] },
   { lat: 15.8497, lng: 74.4977, aliases: ['belagavi', 'belgaum'] },
+  { lat: 16.8302, lng: 75.7100, aliases: ['vijayapura', 'bijapur'] },
+  { lat: 16.2120, lng: 77.3439, aliases: ['raichur'] },
+  { lat: 17.3297, lng: 76.8343, aliases: ['kalaburagi', 'gulbarga'] },
 
   // Maharashtra
   { lat: 19.0760, lng: 72.8777, aliases: ['mumbai', 'thane', 'navi mumbai', 'bhiwandi', 'kalyan', 'dombivli', 'vasai', 'panvel'] },
@@ -30,6 +33,7 @@ const INDIAN_CITY_COORDS: CityCoordEntry[] = [
   { lat: 21.1458, lng: 79.0882, aliases: ['nagpur'] },
   { lat: 19.9975, lng: 73.7898, aliases: ['nashik'] },
   { lat: 19.8762, lng: 75.3433, aliases: ['aurangabad', 'chhatrapati sambhajinagar'] },
+  { lat: 21.0077, lng: 75.5626, aliases: ['jalgaon', 'bhusawal'] },
 
   // Andhra Pradesh & Telangana
   { lat: 17.6868, lng: 83.2185, aliases: ['visakhapatnam', 'vizag', 'vishakhapatnam', 'gajuwaka', 'madhurawada'] },
@@ -74,7 +78,12 @@ const INDIAN_CITY_COORDS: CityCoordEntry[] = [
   { lat: 22.7196, lng: 75.8577, aliases: ['indore', 'pithampur', 'madhya pradesh'] },
   { lat: 23.2599, lng: 77.4126, aliases: ['bhopal'] },
   { lat: 23.1815, lng: 79.9864, aliases: ['jabalpur'] },
-  { lat: 21.2514, lng: 81.6296, aliases: ['raipur', 'chhattisgarh'] },
+  // Chhattisgarh
+  { lat: 21.2514, lng: 81.6296, aliases: ['raipur', 'naya raipur', 'chhattisgarh'] },
+  { lat: 22.0797, lng: 82.1391, aliases: ['bilaspur'] },
+  { lat: 21.1938, lng: 81.3509, aliases: ['bhilai', 'durg'] },
+  { lat: 22.3595, lng: 82.7501, aliases: ['korba'] },
+  { lat: 21.0972, lng: 81.0309, aliases: ['rajnandgaon'] },
   { lat: 25.5941, lng: 85.1376, aliases: ['patna', 'bihar'] },
   { lat: 23.3441, lng: 85.3096, aliases: ['ranchi', 'jamshedpur', 'jharkhand'] },
   { lat: 20.2961, lng: 85.8245, aliases: ['bhubaneswar', 'cuttack', 'odisha'] },

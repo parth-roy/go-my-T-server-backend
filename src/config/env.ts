@@ -120,6 +120,7 @@ const envSchema = z.object({
 
   // ── Booking Reminder & Verified Driver Matching (GMT / future MMT) ──
   GMT_REMINDER_ENABLED: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
+  GMT_REMINDER_EMAIL_ENABLED: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   GMT_REMINDER_INCLUDE_TIER3: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   GMT_REMINDER_ADD_SCHEDULED_EVENT: z.enum(['true', 'false']).default('true').transform((v) => v === 'true'),
   GMT_REMINDER_DEDUP_HOURS: numStr('6'),

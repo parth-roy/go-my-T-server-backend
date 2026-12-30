@@ -3,8 +3,8 @@ import { getRedis } from '@config/redis';
 import { env } from '@config/env';
 import { logger } from '@shared/logger';
 import { canonicalizeState, canonicalizeVehicle, isValidIndianMobile, normalizeIndianPhone } from '@shared/utils/piiMask';
-import { isFallbackCoordinate, resolveIndianCoordinates } from '@shared/geo/indianCities';
-import { classifyVehicleCode, extractRtoState, normalizeCityName } from './lead-parser';
+import { isFallbackCoordinate } from '@shared/geo/indianCities';
+import { classifyVehicleCode, extractRtoState, normalizeCityName, resolveCityCoordsStrict } from './lead-parser';
 import type {
   MatchedDriverCandidate,
   MatchResult,
@@ -300,25 +300,31 @@ async function loadVerifiedDriverPool(): Promise<PoolDriverRecord[]> {
         lat = addrLat;
         lng = addrLng;
       } else {
-        const res = resolveIndianCoordinates(null, null, `${city}, ${state}`);
-        lat = res.lat;
-        lng = res.lng;
+        const res = resolveCityCoordsStrict(city);
+        if (res) {
+          lat = res.lat;
+          lng = res.lng;
+        }
       }
       locationSource = 'SAVED_ADDRESS';
     } else if (waCityByPhone.has(phone)) {
       city = normalizeCityName(waCityByPhone.get(phone)!);
-      state = canonicalizeState('', city);
-      const res = resolveIndianCoordinates(null, null, `${city}, ${state}`);
-      lat = res.lat;
-      lng = res.lng;
+      state = canonicalizeState('', city) || (vehicle?.registrationNo ? extractRtoState(vehicle.registrationNo)?.state || '' : '');
+      const res = resolveCityCoordsStrict(city);
+      if (res) {
+        lat = res.lat;
+        lng = res.lng;
+      }
       locationSource = 'WA_CITY';
     } else if (posterByDriverId.has(d.id) || posterByPhone.has(phone)) {
       const ps = posterByDriverId.get(d.id) || posterByPhone.get(phone)!;
       city = normalizeCityName(ps.city);
-      state = canonicalizeState(ps.state, city);
-      const res = resolveIndianCoordinates(null, null, `${city}, ${state}`);
-      lat = res.lat;
-      lng = res.lng;
+      state = canonicalizeState(ps.state, city) || (vehicle?.registrationNo ? extractRtoState(vehicle.registrationNo)?.state || '' : '');
+      const res = resolveCityCoordsStrict(city);
+      if (res) {
+        lat = res.lat;
+        lng = res.lng;
+      }
       locationSource = 'POSTER_CITY';
     } else if (vehicle?.registrationNo) {
       const rto = extractRtoState(vehicle.registrationNo);

@@ -283,7 +283,7 @@ export async function processBookingReminder(payload: ReminderJobPayload): Promi
   const errors: string[] = [];
 
   if (emailStatus !== 'SENT') {
-    if (recipients.length === 0) {
+    if (!env.GMT_REMINDER_EMAIL_ENABLED || recipients.length === 0) {
       emailStatus = 'SKIPPED';
     } else {
       try {

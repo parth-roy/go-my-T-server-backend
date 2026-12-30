@@ -47,6 +47,17 @@ const EXTRA_CITY_ALIASES: Record<string, string> = {
   gurgoan: 'Gurugram',
   bombay: 'Mumbai',
   bhiwand: 'Bhiwandi',
+  bijapur: 'Vijayapura',
+  vijayapur: 'Vijayapura',
+  gulbarga: 'Kalaburagi',
+  bellary: 'Ballari',
+  bilaspur: 'Bilaspur',
+  raipur: 'Raipur',
+  raichur: 'Raichur',
+  jalgaon: 'Jalgaon',
+  korba: 'Korba',
+  bhilai: 'Bhilai',
+  durg: 'Durg',
 };
 
 const KNOWN_CITIES = [
@@ -63,6 +74,7 @@ const KNOWN_CITIES = [
   'Thiruvananthapuram', 'Kozhikode', 'Chandigarh', 'Ludhiana', 'Jalandhar', 'Amritsar',
   'Dehradun', 'Haridwar', 'Mysuru', 'Mangaluru', 'Hubballi', 'Belagavi', 'Tumakuru',
   'Ballari', 'Gondia', 'Aurangabad', 'Solapur', 'Kolhapur', 'Goa', 'Panaji',
+  'Vijayapura', 'Raichur', 'Kalaburagi', 'Bilaspur', 'Raipur', 'Bhilai', 'Durg', 'Korba', 'Jalgaon',
 ];
 
 // RTO 2-letter state prefix → State Name (for verified drivers missing GPS/address)
@@ -175,27 +187,60 @@ export function jaroWinkler(aRaw: string, bRaw: string): number {
   return jaro + prefix * 0.1 * (1 - jaro);
 }
 
-/** Canonicalizes a city name using dictionary + alias table + Jaro-Winkler fallback (>= 0.88). */
+/**
+ * Canonicalizes a city name using exact dictionary + alias table + strict fuzzy fallback.
+ * Fuzzy threshold is raised to >= 0.94 with length diff <= 1 to prevent cross-city collisions
+ * like "bijapur" <-> "bilaspur" (0.895) or "raipur" <-> "raichur" (0.894).
+ */
 export function normalizeCityName(raw?: string | null): string {
   const base = canonicalizeCity(raw);
   if (!base) return '';
   const low = base.toLowerCase();
   if (EXTRA_CITY_ALIASES[low]) return EXTRA_CITY_ALIASES[low];
 
-  // Skip fuzzy matching on very short tokens (avoids "Goa" <-> "Gaya")
-  if (low.length >= 5) {
+  // Skip fuzzy matching on short tokens or words differing by >1 char
+  if (low.length >= 6) {
     let best = '';
     let bestScore = 0;
     for (const c of KNOWN_CITIES) {
+      if (Math.abs(low.length - c.length) > 1) continue;
       const s = jaroWinkler(low, c);
       if (s > bestScore) {
         bestScore = s;
         best = c;
       }
     }
-    if (bestScore >= 0.88) return best;
+    if (bestScore >= 0.94) return best;
   }
   return base;
+}
+
+/**
+ * Resolves coordinates strictly for a known city name — NEVER returns the Nagpur centroid
+ * fallback (21.1458, 79.0882) or Barrackpore/state-capital fallback for unrelated cities.
+ */
+export function resolveCityCoordsStrict(city?: string | null): { lat: number; lng: number } | null {
+  const clean = normalizeCityName(city);
+  if (!clean) return null;
+  const low = clean.toLowerCase();
+  const res = resolveIndianCoordinates(null, null, clean);
+  // Reject Nagpur centroid fallback unless the city actually IS Nagpur
+  if (
+    Math.abs(res.lat - 21.1458) < 0.001 &&
+    Math.abs(res.lng - 79.0882) < 0.001 &&
+    !low.includes('nagpur')
+  ) {
+    return null;
+  }
+  // Reject legacy Barrackpore fallback unless the city actually IS Barrackpore/North 24 Parganas
+  if (
+    Math.abs(res.lat - 22.7667) < 0.001 &&
+    Math.abs(res.lng - 88.3667) < 0.001 &&
+    !/barrackpore|barasat|madhyamgram|titagarh|panihati|north 24|khardah/.test(low)
+  ) {
+    return null;
+  }
+  return res;
 }
 
 export function classifyVehicleCode(code: string): {
@@ -368,10 +413,10 @@ export function parseGmtInquiry(raw: RawGmtInquiry, sourceType: BookingSourceTyp
     !isFallbackCoordinate(raw.pickupLat, raw.pickupLng)
   ) {
     pickupCoords = { lat: raw.pickupLat, lng: raw.pickupLng, precision: 'EXACT' };
-  } else if (pickupCity || pickupState) {
-    const resolved = resolveIndianCoordinates(null, null, `${pickupCity}, ${pickupState}`);
-    if (resolved && !(resolved.lat === 22.7667 && resolved.lng === 88.3667 && !/barrackpore|barasat|north 24/i.test(pickupRaw))) {
-      pickupCoords = { lat: resolved.lat, lng: resolved.lng, precision: 'CITY' };
+  } else if (pickupCity) {
+    const strict = resolveCityCoordsStrict(pickupCity);
+    if (strict) {
+      pickupCoords = { lat: strict.lat, lng: strict.lng, precision: 'CITY' };
     }
   }
 
@@ -457,7 +502,13 @@ export function parseGmtInquiry(raw: RawGmtInquiry, sourceType: BookingSourceTyp
     vehicleClass,
     vehicleBodyPreference: bodyPreference,
     vehicleConfidence,
-    goodsType: canonicalizeGoodsType(raw.goodsType || raw.query),
+    goodsType: (() => {
+      const rawGoods = String(raw.goodsType || '').replace(/[\r\n]+/g, ' ').trim();
+      if (rawGoods.length >= 2 && rawGoods.length <= 60 && !/[6-9]\d{9}/.test(rawGoods)) {
+        return rawGoods;
+      }
+      return canonicalizeGoodsType(raw.goodsType || raw.query);
+    })(),
     weightKg,
     urgency: timing.urgency,
     requiredAt: timing.requiredAt,
