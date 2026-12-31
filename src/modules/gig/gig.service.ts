@@ -16,6 +16,15 @@ import { calculateGigFare, classifyZone } from './gig.pricing';
 import type { GigFareRequest, GigSkill, GigUrgency } from './gig.pricing.types';
 import { razorpay } from '../payment/razorpay.client';
 import { resolveJobCoordinates } from '@modules/workforce/workforce.service';
+import {
+  classifyGigTrade,
+  extractWorkerSkills,
+  getGigQuickChecklist,
+  getGigTradeLabel,
+  gigHaversineKm,
+  hasReliableWorkerCoords,
+  isWorkerSkillCompatibleWithGig,
+} from './gig-match-guard';
 
 // ─────────────────────────────────────────────
 // HELPERS — read GigPricingConfig from DB
@@ -307,33 +316,88 @@ export async function createGig(customerId: string, data: any) {
     }).catch((err) => logger.error('[Gig] FCM to customer failed:', err));
   }
 
-  // 2. Notify available workers (In-App & Push)
+  // 2. Notify SKILL-COMPATIBLE & NEARBY verified workers (never blast random workers across India!)
+  const reqTrade = classifyGigTrade(gig.gigCategory, gig.gigType, gig.description);
+  const tradeLabel = getGigTradeLabel(reqTrade);
+  const taskSummary = gig.description && !String(gig.description).startsWith('{')
+    ? String(gig.description).slice(0, 70)
+    : categoryName;
+  const slotSummary = (gig as any).scheduledSlot ? ` | Slot: ${(gig as any).scheduledSlot}` : '';
+  const areaSummary = data.locationAddress ? String(data.locationAddress).slice(0, 45) : 'Local area';
+  const quickTip = getGigQuickChecklist(reqTrade);
+  const MAX_DISPATCH_RADIUS_KM = 50;
+
   prisma.worker.findMany({
     where: {
+      isActive: true,
       status: 'AVAILABLE',
       isDocVerified: true,
       user: { isActive: true },
     },
-    include: {
-      user: { select: { id: true, fcmToken: true } },
+    select: {
+      id: true,
+      preferredWork: true,
+      preferredTypes: true,
+      currentLat: true,
+      currentLng: true,
+      user: {
+        select: {
+          id: true,
+          fcmToken: true,
+          addresses: {
+            select: { city: true, latitude: true, longitude: true },
+            orderBy: { isDefault: 'desc' },
+            take: 1,
+          },
+        },
+      },
     },
-    take: 15,
   }).then((workers) => {
-    for (const w of workers) {
+    const matched = workers
+      .map((w) => {
+        const skills = extractWorkerSkills(w.preferredWork, w.preferredTypes as string[]);
+        if (!isWorkerSkillCompatibleWithGig(reqTrade, skills, true)) return null;
+
+        const addr = w.user?.addresses?.[0];
+        const cityText = addr?.city || '';
+        let wLat: number | null = null;
+        let wLng: number | null = null;
+        if (hasReliableWorkerCoords(w.currentLat, w.currentLng, cityText)) {
+          wLat = w.currentLat!;
+          wLng = w.currentLng!;
+        } else if (hasReliableWorkerCoords(addr?.latitude, addr?.longitude, cityText)) {
+          wLat = addr!.latitude!;
+          wLng = addr!.longitude!;
+        }
+        // Do not blast push notifications to workers with no known location
+        if (wLat == null || wLng == null) return null;
+
+        const distKm = Math.round(gigHaversineKm(finalLat, finalLng, wLat, wLng) * 10) / 10;
+        if (distKm > MAX_DISPATCH_RADIUS_KM) return null;
+        return { worker: w, distKm };
+      })
+      .filter((x): x is { worker: (typeof workers)[number]; distKm: number } => Boolean(x))
+      .sort((a, b) => a.distKm - b.distKm)
+      .slice(0, 15);
+
+    logger.info(`[Gig] Smart dispatch #${gig.jobNumber} (${reqTrade}): notified ${matched.length}/${workers.length} nearby verified workers`);
+
+    for (const { worker: w, distKm } of matched) {
       if (!w.user) continue;
+      const body = `Task: ${taskSummary}${slotSummary} | Area: ${areaSummary} (${distKm} km) | Earn ₹${breakdown.workerEarnings}. Tip: ${quickTip}`;
       createNotification(
         w.user.id,
-        '🔔 New Job Available!',
-        `New ${categoryName} job nearby (${data.locationAddress ? data.locationAddress.substring(0, 40) : 'Active zone'}). Earn ₹${breakdown.workerEarnings}.`,
+        `🔔 New ${tradeLabel} Job — ₹${Math.round(breakdown.workerEarnings)}`,
+        body,
         NotificationType.BOOKING_STATUS,
         gig.id,
       ).catch(() => {});
 
       if (w.user.fcmToken) {
         notificationService.sendToDevice(w.user.fcmToken, {
-          title: '🔔 New Job Available!',
-          body: `New ${categoryName} job nearby. Earn ₹${breakdown.workerEarnings}.`,
-          data: { type: 'NEW_JOB', gigId: gig.id },
+          title: `🔔 New ${tradeLabel} Job — ₹${Math.round(breakdown.workerEarnings)}`,
+          body: `${taskSummary}${slotSummary} · ${distKm} km away`,
+          data: { type: 'NEW_JOB', gigId: gig.id, trade: reqTrade },
         }).catch(() => {});
       }
     }
@@ -596,7 +660,25 @@ export async function getAllGigs() {
 // ─────────────────────────────────────────────
 
 export async function acceptGig(workerUserId: string, gigId: string) {
-  const worker = await prisma.worker.findUnique({ where: { userId: workerUserId } });
+  const worker = await prisma.worker.findUnique({
+    where: { userId: workerUserId },
+    select: {
+      id: true,
+      preferredWork: true,
+      preferredTypes: true,
+      currentLat: true,
+      currentLng: true,
+      user: {
+        select: {
+          addresses: {
+            select: { city: true, latitude: true, longitude: true },
+            orderBy: { isDefault: 'desc' },
+            take: 1,
+          },
+        },
+      },
+    },
+  });
   if (!worker) throw AppError.notFound('Worker profile not found');
 
   const gig = await prisma.gigJob.findUnique({
@@ -606,6 +688,31 @@ export async function acceptGig(workerUserId: string, gigId: string) {
   if (!gig) throw AppError.notFound('Gig job not found');
   if (gig.status !== 'PENDING' && gig.status !== 'ASSIGNED') {
     throw AppError.badRequest('Gig job is no longer available');
+  }
+  // Prevent explicit skill mismatches (e.g. Security Guard accepting Cleaner job)
+  const reqTrade = classifyGigTrade(gig.gigCategory, gig.gigType, gig.description);
+  const skills = extractWorkerSkills(worker.preferredWork, worker.preferredTypes as string[]);
+  if (!isWorkerSkillCompatibleWithGig(reqTrade, skills, false)) {
+    throw AppError.badRequest(
+      `This job requires ${getGigTradeLabel(reqTrade)} skills, which does not match your profile (${skills.labels.join(', ')}).`,
+    );
+  }
+  // Prevent cross-city long-distance accepts when worker has real coordinates
+  const addr = worker.user?.addresses?.[0];
+  const cityText = addr?.city || '';
+  const wLat = hasReliableWorkerCoords(worker.currentLat, worker.currentLng, cityText)
+    ? worker.currentLat!
+    : hasReliableWorkerCoords(addr?.latitude, addr?.longitude, cityText)
+      ? addr!.latitude!
+      : null;
+  const wLng = wLat != null
+    ? (hasReliableWorkerCoords(worker.currentLat, worker.currentLng, cityText) ? worker.currentLng! : addr!.longitude!)
+    : null;
+  if (wLat != null && wLng != null && gig.locationLat != null && gig.locationLng != null) {
+    const distKm = Math.round(gigHaversineKm(gig.locationLat, gig.locationLng, wLat, wLng));
+    if (distKm > 75) {
+      throw AppError.badRequest(`This job is ${distKm} km away from your location and outside your service area.`);
+    }
   }
   if (gig.assignments.length >= gig.workersNeeded) {
     throw AppError.badRequest('Gig job has already reached required workforce');

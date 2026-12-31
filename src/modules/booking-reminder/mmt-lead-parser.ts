@@ -399,6 +399,18 @@ export function parseMmtInquiry(raw: RawMmtInquiry, sourceType: MmtBookingSource
   }
 
   const coordsInfo = resolveMmtCityCoordsStrict(city, areaRaw);
+  // If city text failed to geocode directly (e.g. "U.P.Pratapgarh") but areaRaw resolved a real city (e.g. "Bhiwandi"),
+  // update the displayed hub city so the title matches the matched workers' city!
+  if (areaRaw) {
+    const cityOnlyCoords = resolveMmtCityCoordsStrict(city, null);
+    if (cityOnlyCoords.lat == null && coordsInfo.lat != null) {
+      const areaCity = findCityInAreaText(areaRaw) || areaRaw.trim();
+      if (areaCity && areaCity.toLowerCase() !== city.toLowerCase()) {
+        city = areaCity;
+        flags.push('CITY_RESOLVED_FROM_AREA');
+      }
+    }
+  }
   const state = coordsInfo.state || (city ? inferStateFromCity(city) : '');
 
   // 2. Trade parsing + Electrician default override

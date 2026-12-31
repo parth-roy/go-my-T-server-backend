@@ -19,6 +19,16 @@ import {
   resolveIndianCoordinates,
 } from '@shared/geo/indianCities';
 import { recordAccountDeletionRequest } from '@modules/account-deletion/account-deletion.service';
+import {
+  classifyGigTrade,
+  extractWorkerSkills,
+  getGigQuickChecklist,
+  getGigTradeLabel,
+  gigHaversineKm,
+  hasReliableWorkerCoords,
+  isWorkerSkillCompatibleWithGig,
+  parseGigScheduledStart,
+} from '@modules/gig/gig-match-guard';
 import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import type {
@@ -834,6 +844,7 @@ export async function getAvailableJobs(userId: string, query: AvailableJobsQuery
         currentLat: true,
         currentLng: true,
         preferredTypes: true,
+        preferredWork: true,
         preferredDistance: true,
         maxWeightKg: true,
         status: true,
@@ -928,6 +939,8 @@ export async function getAvailableJobs(userId: string, query: AvailableJobsQuery
     orderBy: { createdAt: 'desc' },
   });
 
+  const workerSkills = extractWorkerSkills(worker.preferredWork, worker.preferredTypes as string[]);
+
   // Map GigJobs to the JobFeedItem structure expected by the Flutter app
   let openBookings: any[] = gigs
     .filter(g => {
@@ -939,7 +952,15 @@ export async function getAvailableJobs(userId: string, query: AvailableJobsQuery
       // 2. Cancellation check
       if (g.status !== 'PENDING') return false;
 
-      // 3. Date & Time Expiry Check: Never list expired or past-date jobs
+      // 3. Skill compatibility guard (hide unrelated jobs when worker has explicit skills)
+      if (!rawTerm || isAll) {
+        const reqTrade = classifyGigTrade(g.gigCategory, g.gigType, g.description);
+        if (!isWorkerSkillCompatibleWithGig(reqTrade, workerSkills, false)) {
+          return false;
+        }
+      }
+
+      // 4. Date & Time Expiry Check: Never list expired or past-date jobs
       if (isJobExpiredOrPast({
         createdAt: g.createdAt,
         scheduledSlot: g.scheduledSlot,
@@ -1349,7 +1370,24 @@ export async function getActiveJob(userId: string) {
 export async function acceptJob(userId: string, bookingId: string) {
   const worker = await prisma.worker.findUnique({
     where: { userId },
-    select: { id: true, status: true, isDocVerified: true },
+    select: {
+      id: true,
+      status: true,
+      isDocVerified: true,
+      preferredWork: true,
+      preferredTypes: true,
+      currentLat: true,
+      currentLng: true,
+      user: {
+        select: {
+          addresses: {
+            select: { city: true, latitude: true, longitude: true },
+            orderBy: { isDefault: 'desc' },
+            take: 1,
+          },
+        },
+      },
+    },
   });
   if (!worker) throw AppError.notFound('Worker not found');
   if (!worker.isDocVerified) throw AppError.forbidden('Worker verification is required before accepting jobs');
@@ -1358,7 +1396,25 @@ export async function acceptJob(userId: string, bookingId: string) {
     throw AppError.conflict('Go online before accepting a job', 'WORKER_NOT_AVAILABLE');
   }
 
-  let acceptedResult: { assignment: any; newAcceptedCount: number; totalSlots: number; isGig: boolean } | null = null;
+  const workerSkills = extractWorkerSkills(worker.preferredWork, worker.preferredTypes as string[]);
+  const workerAddr = worker.user?.addresses?.[0];
+  const workerCity = workerAddr?.city || '';
+  const workerGeoLat = hasReliableWorkerCoords(worker.currentLat, worker.currentLng, workerCity)
+    ? worker.currentLat!
+    : hasReliableWorkerCoords(workerAddr?.latitude, workerAddr?.longitude, workerCity)
+      ? workerAddr!.latitude!
+      : null;
+  const workerGeoLng = workerGeoLat != null
+    ? (hasReliableWorkerCoords(worker.currentLat, worker.currentLng, workerCity) ? worker.currentLng! : workerAddr!.longitude!)
+    : null;
+
+  let acceptedResult: {
+    assignment: any;
+    newAcceptedCount: number;
+    totalSlots: number;
+    isGig: boolean;
+    gigMeta?: { tradeLabel: string; description: string; scheduledSlot: string | null; tip: string };
+  } | null = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       acceptedResult = await prisma.$transaction(async (tx) => {
@@ -1368,6 +1424,34 @@ export async function acceptJob(userId: string, bookingId: string) {
           if (gigJob.status !== 'PENDING') {
             throw AppError.conflict('This workforce job is no longer open', 'JOB_NOT_OPEN');
           }
+
+          // Guard 1: Skill compatibility (prevents Security Guard accepting Cleaner job)
+          const reqTrade = classifyGigTrade(gigJob.gigCategory, gigJob.gigType, gigJob.description);
+          const tradeLabel = getGigTradeLabel(reqTrade);
+          if (!isWorkerSkillCompatibleWithGig(reqTrade, workerSkills, false)) {
+            throw AppError.badRequest(
+              `This job requires ${tradeLabel} skills, which does not match your profile (${workerSkills.labels.join(', ')}). Update your skills in Profile first. / यह काम आपकी स्किल से मेल नहीं खाता।`,
+              'SKILL_MISMATCH',
+            );
+          }
+
+          // Guard 2: Real geographic distance check (max 75 km when worker has real coordinates)
+          if (workerGeoLat != null && workerGeoLng != null && gigJob.locationLat != null && gigJob.locationLng != null) {
+            const distKm = Math.round(gigHaversineKm(gigJob.locationLat, gigJob.locationLng, workerGeoLat, workerGeoLng));
+            if (distKm > 75) {
+              throw AppError.badRequest(
+                `This job is ${distKm} km away from your saved location — outside your service radius.`,
+                'OUT_OF_RADIUS',
+              );
+            }
+          }
+
+          const gigMeta = {
+            tradeLabel,
+            description: gigJob.description || tradeLabel,
+            scheduledSlot: gigJob.scheduledSlot || null,
+            tip: getGigQuickChecklist(reqTrade),
+          };
           
           const existing = await tx.gigAssignment.findUnique({
             where: { gigId_workerId: { gigId: bookingId, workerId: worker.id } },
@@ -1404,7 +1488,7 @@ export async function acceptJob(userId: string, bookingId: string) {
           if (workerClaim.count !== 1) {
             throw AppError.conflict('Worker is no longer available', 'WORKER_NOT_AVAILABLE');
           }
-          return { assignment, newAcceptedCount: acceptedCount + 1, totalSlots, isGig: true };
+          return { assignment, newAcceptedCount: acceptedCount + 1, totalSlots, isGig: true, gigMeta };
         }
 
         // Check Workforce WhatsApp Inquiry
@@ -1502,18 +1586,23 @@ export async function acceptJob(userId: string, bookingId: string) {
     });
   }
 
+  const acceptedGigMeta = acceptedResult.gigMeta;
   const user = await prisma.user.findUnique({ where: { id: userId }, select: { fcmToken: true, name: true } });
+  const taskLine = acceptedGigMeta
+    ? `${acceptedGigMeta.description}${acceptedGigMeta.scheduledSlot ? ` | Slot: ${acceptedGigMeta.scheduledSlot}` : ''}`
+    : `Job #${bookingId.substring(0, 8)}`;
+  const checklistLine = acceptedGigMeta ? ` Guide: ${acceptedGigMeta.tip}` : ' Please reach the location on time.';
   if (user?.fcmToken) {
     notificationService.sendToDevice(user.fcmToken, {
       title: '✅ Job Confirmed!',
-      body: `You have accepted the job. Head to the location. Payout: ₹${assignment.payoutAmount}`,
+      body: `${taskLine} | Payout: ₹${assignment.payoutAmount}.${checklistLine}`,
       data: { type: 'JOB_ACCEPTED', assignmentId: assignment.id },
     }).catch((err: any) => logger.error('[Workforce] FCM accept notification failed:', err));
   }
   await createNotification(
     userId,
     '✅ Job Confirmed!',
-    `You accepted job #${bookingId.substring(0, 8)}. Payout: ₹${assignment.payoutAmount}. Please reach the location on time.`,
+    `Accepted: ${taskLine}. Payout: ₹${assignment.payoutAmount}.${checklistLine}`,
     NotificationType.BOOKING_STATUS,
     bookingId,
   );
@@ -1649,6 +1738,21 @@ export async function markArrived(userId: string, assignmentId: string) {
     throw AppError.conflict('Invalid status transition — must be ACCEPTED to mark arrived', 'INVALID_TRANSITION');
   }
 
+  // Prevent marking Arrived days early on future scheduled gigs
+  if (isGig) {
+    const gigSched = await prisma.gigJob.findUnique({
+      where: { id: assignment.gigId },
+      select: { scheduledSlot: true },
+    });
+    const slotStart = parseGigScheduledStart(gigSched?.scheduledSlot);
+    if (slotStart && slotStart.getTime() - Date.now() > 2 * 3600 * 1000) {
+      throw AppError.badRequest(
+        `This job is scheduled for ${gigSched?.scheduledSlot}. You can mark Arrived only within 2 hours of the scheduled time.`,
+        'TOO_EARLY_TO_ARRIVE',
+      );
+    }
+  }
+
   let updated;
   const targetId = isGig ? assignment.gigId : assignment.bookingId;
   if (isGig) {
@@ -1740,6 +1844,21 @@ export async function startJob(userId: string, assignmentId: string) {
   if (!assignment || assignment.workerId !== worker.id) throw AppError.notFound('Assignment not found');
   if (assignment.status !== WorkerJobStatus.ARRIVED) {
     throw AppError.conflict('Must be ARRIVED before starting work', 'INVALID_TRANSITION');
+  }
+
+  // Prevent starting work days early on future scheduled gigs
+  if (isGig) {
+    const gigSched = await prisma.gigJob.findUnique({
+      where: { id: assignment.gigId },
+      select: { scheduledSlot: true },
+    });
+    const slotStart = parseGigScheduledStart(gigSched?.scheduledSlot);
+    if (slotStart && slotStart.getTime() - Date.now() > 2 * 3600 * 1000) {
+      throw AppError.badRequest(
+        `This job is scheduled for ${gigSched?.scheduledSlot}. You cannot start work before the scheduled window.`,
+        'TOO_EARLY_TO_START',
+      );
+    }
   }
 
   let updated;

@@ -41,7 +41,7 @@ export function buildMmtCalendarAlert(
     `Customer: ${lead.customerName}`,
     `Call: +91${lead.customerPhone} | WA: https://wa.me/91${lead.customerPhone}`,
     `Service: ${lead.tradeLabel} (${lead.tradeConfidence})`,
-    `Location: ${lead.city}${lead.areaRaw ? ` — ${lead.areaRaw}` : ''}`,
+    `Location: ${lead.city}${lead.areaRaw && lead.areaRaw.toLowerCase() !== lead.city.toLowerCase() ? ` — ${lead.areaRaw}` : ''}${lead.cityRaw && lead.cityRaw.toLowerCase() !== lead.city.toLowerCase() ? ` (entered city: ${lead.cityRaw})` : ''}`,
   ];
   if (lead.sourceType !== 'MMT_WA_HIRE' || lead.workerCountMax > 1) {
     lines.push(`Workers Needed: ${lead.workerCountLabel}`);

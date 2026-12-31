@@ -39,7 +39,8 @@ interface PoolWorkerRecord {
   tier: MmtMatchTier;
   name: string;
   phone: string;
-  primaryTradeLabel: string;
+  // Track raw declared labels so the matched skill can ALWAYS be displayed FIRST on the reminder card
+  allSkillLabels: string[];
   trades: MmtTradeCategory[];
   availabilityStatus: string;
   lat: number | null;
@@ -55,7 +56,6 @@ interface PoolWorkerRecord {
 
 // Trade compatibility graph (sibling pairs score 24/35 instead of hard-exclude)
 const COMPATIBLE_TRADES: Partial<Record<MmtTradeCategory, MmtTradeCategory[]>> = {
-  CLEANING_HOUSEKEEPING: ['CLEANING_HOUSEKEEPING', 'GENERAL_HELPER'],
   ELECTRICIAN: ['ITI_ELECTRICAL_PANEL', 'AC_HVAC', 'ITI_SOLAR_EV'],
   PLUMBER: ['AC_HVAC'],
   AC_HVAC: ['ELECTRICIAN', 'ITI_BOILER_PLANT'],
@@ -115,7 +115,7 @@ function extractTrades(
   preferredWork?: string | null,
   preferredTypes?: string[] | null,
   tpCategories?: string[] | null,
-): { trades: MmtTradeCategory[]; primaryLabel: string } {
+): { trades: MmtTradeCategory[]; primaryLabel: string; allSkillLabels: string[] } {
   const found = new Set<MmtTradeCategory>();
   const labels: string[] = [];
 
@@ -144,7 +144,6 @@ function extractTrades(
   for (const lt of preferredTypes || []) {
     if (lt === 'LOADING' || lt === 'UNLOADING' || lt === 'BOTH') {
       found.add('LOADING_SHIFTING');
-      found.add('GENERAL_HELPER');
       if (labels.length === 0) labels.push('Loading / Unloading');
     }
   }
@@ -164,7 +163,32 @@ function extractTrades(
   }
   const trades = [...found];
   const primaryLabel = labels.length > 0 ? labels.slice(0, 2).join(', ') : TRADE_LABELS[trades[0]];
-  return { trades, primaryLabel };
+  return { trades, primaryLabel, allSkillLabels: labels };
+}
+
+/**
+ * Formats a worker's skills for a specific booking so the MATCHED skill always appears FIRST
+ * (e.g. "Electrical (matched) +7 skills" instead of hiding "Electrical" behind "Driving, Security").
+ */
+function formatMatchedTradeLabel(
+  reqTrade: MmtTradeCategory,
+  allSkillLabels: string[],
+  fallbackTrades: MmtTradeCategory[],
+): string {
+  const uniqueLabels = [...new Set(allSkillLabels.map((s) => s.trim()).filter(Boolean))];
+  if (uniqueLabels.length === 0) {
+    return TRADE_LABELS[fallbackTrades[0]] || 'Worker';
+  }
+  const compatible = COMPATIBLE_TRADES[reqTrade] || [];
+  const exact = uniqueLabels.filter((lbl) => classifyMmtTrade(lbl) === reqTrade);
+  const sibling = uniqueLabels.filter((lbl) => {
+    const t = classifyMmtTrade(lbl);
+    return t != null && t !== reqTrade && compatible.includes(t);
+  });
+  const chosen = exact.length > 0 ? exact[0] : sibling.length > 0 ? sibling[0] : uniqueLabels[0];
+  const extras = uniqueLabels.length - 1;
+  if (extras <= 0) return chosen;
+  return `${chosen} (+${extras} more)`;
 }
 
 function computeTradeScore(
@@ -339,7 +363,7 @@ async function loadVerifiedWorkersPool(): Promise<PoolWorkerRecord[]> {
     }
 
     const tpCats = tp ? [tp.primaryCategory, ...(tp.categories || [])] : [];
-    const { trades, primaryLabel } = extractTrades(w.preferredWork, w.preferredTypes, tpCats);
+    const { trades, allSkillLabels } = extractTrades(w.preferredWork, w.preferredTypes, tpCats);
 
     byPhone.set(phone, {
       id: w.id,
@@ -347,7 +371,7 @@ async function loadVerifiedWorkersPool(): Promise<PoolWorkerRecord[]> {
       tier: w.isDocVerified ? 'TIER_1_KYC_VERIFIED' : 'TIER_2_DOCS_SUBMITTED',
       name: (w.user?.name || 'Verified Worker').trim(),
       phone,
-      primaryTradeLabel: primaryLabel,
+      allSkillLabels,
       trades,
       availabilityStatus: w.status,
       lat,
@@ -409,7 +433,7 @@ async function loadVerifiedWorkersPool(): Promise<PoolWorkerRecord[]> {
       }
     }
 
-    const { trades, primaryLabel } = extractTrades(null, null, [t.primaryCategory, ...(t.categories || [])]);
+    const { trades, allSkillLabels } = extractTrades(null, null, [t.primaryCategory, ...(t.categories || [])]);
 
     byPhone.set(phone, {
       id: t.id,
@@ -417,7 +441,7 @@ async function loadVerifiedWorkersPool(): Promise<PoolWorkerRecord[]> {
       tier: 'TIER_1_PAYROLL_ACTIVE',
       name: (t.displayName || 'Payroll Worker').trim(),
       phone,
-      primaryTradeLabel: primaryLabel,
+      allSkillLabels,
       trades,
       availabilityStatus: t.availabilityStatus || 'AVAILABLE',
       lat,
@@ -479,7 +503,7 @@ async function loadWaApplicantBackupPool(
 
     const cityText = String(r.city || '').trim();
     const strict = resolveMmtCityCoordsStrict(cityText, r.location);
-    const { trades, primaryLabel } = extractTrades(r.service, null, null);
+    const { trades, allSkillLabels } = extractTrades(r.service, null, null);
 
     out.push({
       id: r.id,
@@ -487,7 +511,7 @@ async function loadWaApplicantBackupPool(
       tier: 'TIER_3_UNVERIFIED_APPLICANT',
       name: String(r.name || 'Applicant').trim(),
       phone,
-      primaryTradeLabel: primaryLabel,
+      allSkillLabels,
       trades,
       availabilityStatus: 'APPLICANT',
       lat: strict.lat,
@@ -531,7 +555,7 @@ function scoreCandidate(
     else geoScore = 5;
 
     const ageStr = cand.locationSource === 'GPS' ? `GPS ${formatLocationAge(cand.lastLocationAt)}` : cand.locationSource;
-    locationLabel = distanceKm <= 1 ? `~0 km (${cand.city || 'Nearby'} • ${ageStr})` : `${distanceKm} km (${cand.city || 'Nearby'} • ${ageStr})`;
+    locationLabel = distanceKm <= 1 ? `Same area (${cand.city || 'Nearby'} • ${ageStr})` : `${distanceKm} km (${cand.city || 'Nearby'} • ${ageStr})`;
   } else if (
     lead.city &&
     lead.city !== 'Unspecified' &&
@@ -586,11 +610,17 @@ function scoreCandidate(
     reliabilityScore = 2;
   }
 
-  const totalScore = tradeRes.score + geoScore + trustScore + freshnessScore + reliabilityScore;
+  // Small bonus for focused specialists (1-2 skills) over workers who ticked 5+ unrelated skills
+  const specialistBonus =
+    tradeRes.score === 35 && cand.allSkillLabels && cand.allSkillLabels.length >= 1 && cand.allSkillLabels.length <= 2
+      ? 2
+      : 0;
+  const totalScore = Math.min(100, tradeRes.score + geoScore + trustScore + freshnessScore + reliabilityScore + specialistBonus);
   if (totalScore < minScore) return null;
 
   const matchTags: string[] = [];
   if (tradeRes.tag) matchTags.push(tradeRes.tag);
+  if (specialistBonus > 0) matchTags.push('SPECIALIST');
   if (cand.availabilityStatus === 'ON_JOB') matchTags.push('ON_JOB');
   if (cand.tier === 'TIER_3_UNVERIFIED_APPLICANT') matchTags.push('T3_APPLICANT');
 
@@ -601,7 +631,7 @@ function scoreCandidate(
     tierLabel: formatTierLabel(cand.tier),
     name: cand.name,
     phone: cand.phone,
-    primaryTradeLabel: cand.primaryTradeLabel,
+    primaryTradeLabel: formatMatchedTradeLabel(lead.tradeCode, cand.allSkillLabels || [], cand.trades),
     trades: cand.trades,
     availabilityStatus: cand.availabilityStatus,
     locationLabel,
